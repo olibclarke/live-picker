@@ -840,6 +840,14 @@ const descriptions = [
 ];
 function metrics() {
   put('field-number','Field '+(field+1));
+  if (state.progress) {
+    const row=document.createElement('tr');
+    const cell=row.insertCell();
+    cell.colSpan=3;
+    cell.textContent='Updating all fields. Statistics will appear when the fit finishes.';
+    $('metrics').replaceChildren(row);
+    return;
+  }
   const held=state.fields.filter(f=>!f.training);
   if (!hasRefs()) {
     const stats=[
@@ -926,6 +934,7 @@ function applyJoin(e) {
 // Keep at most one bank of predictions. A raised floor removes rows from the
 // server response, so reuse the least filtered response for the same detector.
 function rememberLengths() {
+  if (state.progress) return;
   const key=JSON.stringify([state.key,state.model_id,state.threshold,state.join,
     state.fields.map(f=>state.join?.enabled ? [f.uid,f.labels.filter(t=>t.kind==='junk')] : f.uid)]);
   const min=state.min_length_A ?? 0;
@@ -1008,6 +1017,12 @@ function draftUI() {
     : (tool==='draw' ? 'Click to add nodes. ' : trace ? 'Preview only. ' : '')+
       'Drag nodes to adjust · Enter saves · Escape cancels · Hold Space to pan');
 }
+function fitStatus() {
+  const p=state.progress;
+  if (!p) return 'Refitting…';
+  if (p.stage==='scoring') return 'Scoring images · '+p.ready+' / '+p.total;
+  return p.stage==='provisional' ? 'Preview ready · Fitting YOLO…' : 'Fitting YOLO…';
+}
 function controls() {
   const busy=locked(), block=sending || !!draft, chosen=selected(), mark=saved(chosen);
   modelLibraryUI();
@@ -1029,7 +1044,7 @@ function controls() {
   $('go-train').hidden = current().training;
   $('activity').dataset.busy=String(busy || !!following);
   if (!busy) resetting=switching=false;
-  put('activity',joinStatus || (resetting ? 'Resetting…' : switching ? 'Loading model…' : sending ? 'Saving…' : following?.smooth ? 'Smoothing…' : following ? 'Tracing…' : state.busy ? 'Refitting…' : 'Revision '+state.version));
+  put('activity',joinStatus || (resetting ? 'Resetting…' : switching ? 'Loading model…' : sending ? 'Saving…' : following?.smooth ? 'Smoothing…' : following ? 'Tracing…' : state.busy ? fitStatus() : 'Revision '+state.version));
   $('export').setAttribute('aria-disabled',String(block || busy || !!lengthPreview));
   $('run-filaments').hidden=!production();
   $('run-filaments').disabled=!canRun();
@@ -1093,7 +1108,14 @@ function controls() {
   $('refit').disabled = busy || !!draft || (!state.pending && !changingMethod) || !positive || !!issue;
   put('refit',resetting ? 'Resetting…' : state.busy ? 'Refitting…' :
     $('refit-method').value==='yolo' ? (changingMethod || savedPreview() ? 'Fit YOLO' : 'Refit YOLO') : 'Refit model');
-  if (savedPreview()) {
+  if (state.progress) {
+    const kind=current().preview_kind;
+    put('model-key',kind==='provisional' ? 'Preview' : 'YOLO');
+    put('method',fitStatus());
+    put('train-note',kind==='provisional' ? 'Temporary preview. The full fit will replace these traces automatically.' :
+      kind==='full' ? 'Full fit shown. Finishing the remaining images…' :
+      'Waiting for this image. Review and export resume when all fields are ready.');
+  } else if (savedPreview()) {
     put('train-note','Saved model preview. '+(positive ? 'Choose Fit YOLO to fine-tune on field 1.' :
       'Accept or draw a trace on field 1, then choose Fit YOLO.')+
       (production() ? ' A local fit is required for batch runs.' : ''));
@@ -1165,7 +1187,7 @@ async function loadField(i,link=null) {
 }
 function pollFit() {
   clearTimeout(poll);
-  if (state?.busy) poll=setTimeout(() => sync(),800);
+  if (state?.busy) poll=setTimeout(() => sync(),state.progress ? 250 : 800);
 }
 let ticket=0;
 async function sync(body,after) {
@@ -1804,8 +1826,7 @@ $('run-filaments').onclick=()=>{
     model_id:state.key,input:state.input,threshold:state.threshold,min_length_A:state.min_length_A ?? 0,
     ...(state.join?.enabled ? {max_gap:state.join.max_gap,stiffness:state.join.stiffness} : {})}));
 };
-$('refit').onclick=() => sync(!$('refit-method').value ?
-  {action:'refit'} : {action:'refit',method:$('refit-method').value});
+$('refit').onclick=() => sync({action:'refit',field,method:$('refit-method').value || undefined});
 $('threshold').oninput=e => { put('value',fmt(+e.target.value,2));put('activity','Release to apply'); };
 $('threshold').onchange=e => {
   const threshold=+e.target.value;

@@ -137,7 +137,7 @@ class TransferTests(unittest.TestCase):
 
     def test_combined_preview_still_defaults_to_detector_only_snapshot(self):
         net = tiny().eval().requires_grad_(False)
-        def predict(model,*args,min_score=None):
+        def predict(model,*args,min_score=None,mixed=False):
             return [dict(x=32.,y=40.,score=.74)] if min_score is None or min_score<=.74 else []
         self.enterContext(patch.multiple(y,availability=lambda *a,**kw:(True,''),
             make_empty=lambda *a,**kw:tiny(),predict=predict,_train=lambda *a,**kw:(net,.1)))
@@ -164,7 +164,7 @@ class TransferTests(unittest.TestCase):
         projection = torch.linspace(-1.,1.,65*449,dtype=torch.float32).reshape(65,449)
         net.register_buffer('rejection_projection',projection)
         key = self.lib.save('particle','Parent',net,source='A',input_kind='raw',diameter_A=52.)['id']
-        def predict(model,*args,min_score=None):
+        def predict(model,*args,min_score=None,mixed=False):
             self.assertTrue(torch.equal(model.rejection_projection,projection))
             self.assertEqual(y.state_id(model),key)
             return []
@@ -197,8 +197,12 @@ class TransferTests(unittest.TestCase):
         self.mark()
         self.edit('start_model',model_id=ids[0])
         task = self.s.prepare_score(self.s.select_engine(self.req(engine='C',field=1)))
+        completed = task.run()
         self.edit('start_model',model_id=ids[1])
-        self.assertRaisesRegex(ValueError,'superseded',self.s.finish_yolo,task,task.run())
+        # Both a queued fit and a finished result waiting for publication
+        # must become invalid when the selected starting weights change.
+        self.assertRaisesRegex(ValueError,'superseded',task.run)
+        self.assertRaisesRegex(ValueError,'superseded',self.s.finish_yolo,task,completed)
         second_fit = self.preview()['info']['model_id']
         self.assertIsNotNone(self.s.review_snapshot)
         self.edit('undo')

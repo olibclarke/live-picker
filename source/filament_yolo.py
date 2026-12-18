@@ -4,6 +4,7 @@
 The verified COCO checkpoint is converted once. Fitting, replay and production
 accept only numeric arrays, with no dependency on Ultralytics at inference.
 """
+from copy import deepcopy
 import hashlib
 import json
 import math
@@ -19,7 +20,7 @@ from torch import nn
 import torch.nn.functional as F
 
 import filament_cnn as cnn
-from filament_cnn import calibration, outputs, ridge, ridge_scores, save
+from filament_cnn import calibration, ridge, ridge_scores, save
 from teach_yolo import state_id
 
 RECIPE = 'yolo11n-seg-p123-axis-v1'
@@ -28,6 +29,8 @@ SOURCE_SHA = '55ed65c56c91713d23e8402371c6c49a6fd84f257f7dce452e8d70e41dcbe152'
 BACKBONE_SHA = '9d03e9f604b47099ffff2e1b5726508801cadd51bab24d392d8924a3922bf98b'
 SEED = cnn.SEED
 STEPS = 180
+UPDATE_STEPS = 24
+UPDATE_RATE = .25
 BATCH = cnn.BATCH
 SIDE = cnn.SIDE
 
@@ -98,7 +101,9 @@ class Conv(nn.Module):
         self.bn = nn.BatchNorm2d(b, eps=.001, momentum=.03)
 
     def forward(self,x):
-        return F.silu(self.bn(self.conv(x)))
+        # Keep normalization and the subsequent feature interpolation in
+        # float32 when CUDA autocasts the convolutions to half precision.
+        return F.silu(self.bn(self.conv(x).float()))
 
 
 class Bottleneck(nn.Module):
@@ -193,12 +198,42 @@ def training_key(image_hash,labels,width):
     return hashlib.sha256(json.dumps(values,sort_keys=True,allow_nan=False).encode()).hexdigest()
 
 
-def train(frame,labels,*,device='cpu',steps=STEPS,seed=SEED,pretrained=True,initial=None):
-    """Fine-tune a fresh network, optionally carrying over both heads and the encoder."""
+def mixed_inference(device):
+    return torch.device(device).type=='cuda' and os.environ.get('LIVE_PICKER_MIXED_INFERENCE')=='1'
+
+
+def fused_training(device):
+    return torch.device(device).type=='cuda' and os.environ.get('LIVE_PICKER_FUSED_CROPS')=='1'
+
+
+def outputs(model,frame,views=4,*,mixed=None):
+    if mixed is None:
+        mixed = mixed_inference(next(model.parameters()).device)
+    return cnn.outputs(model,frame,views,mixed=mixed)
+
+
+def can_update(old_labels,labels,*,provisional=False):
+    """Only append-only edits on the same specimen may reuse fitted weights."""
+    return ((provisional or os.environ.get('LIVE_PICKER_INCREMENTAL')=='1') and
+            0<len(old_labels)<len(labels) and any(t['kind']=='keep' for t in old_labels) and
+            all(a['kind']==b['kind'] and np.array_equal(a['points'],b['points'])
+                for a,b in zip(old_labels,labels)))
+
+
+def train(frame,labels,*,device='cpu',steps=STEPS,seed=SEED,pretrained=True,initial=None,previous=None,
+          provisional=False):
+    """Fit all labels. previous=(fitted_net, prior_labels) is a same-frame continuation."""
     device = torch.device(device)
     if device.type=='cuda':
         torch.cuda.synchronize(device)
     start = time.perf_counter()
+    incremental = previous is not None and can_update(previous[1],labels,provisional=provisional)
+    if incremental:
+        # Preserve the reviewed checkpoint for undo, concurrent previews and
+        # comparisons. New gradients still use every old path and rejection.
+        initial = deepcopy(previous[0]).to(device)
+        steps = min(steps,UPDATE_STEPS)
+        seed += len(labels)
     if initial is None:
         net = create(device,seed,pretrained=pretrained)
         initial_encoder = BACKBONE_SHA if pretrained else None
@@ -208,7 +243,8 @@ def train(frame,labels,*,device='cpu',steps=STEPS,seed=SEED,pretrained=True,init
         net = initial.train().requires_grad_(True)
         initial_encoder = state_id(net.encoder)
         pretrained = True
-    source = cnn.crops(frame,labels,steps,device,seed)
+    source = cnn.crops(frame,labels,steps,device,seed,
+                       cache=os.environ.get('LIVE_PICKER_INCREMENTAL')=='1')
     gen = torch.Generator(device=device).manual_seed(seed+1)
     # The stem receives a smaller update. Freeze COCO normalization statistics,
     # not the convolutional kernels or the affine scale and bias.
@@ -227,15 +263,17 @@ def train(frame,labels,*,device='cpu',steps=STEPS,seed=SEED,pretrained=True,init
         loss.backward()
         nn.utils.clip_grad_norm_(net.parameters(),2.)
         rate = .0002+.0018*.5*(1+math.cos(math.pi*k/steps))
+        if incremental:
+            rate *= UPDATE_RATE
         opt.param_groups[0]['lr'] = .1*rate if pretrained else rate
         opt.param_groups[1]['lr'] = rate
         opt.step()
         if k%20==0 or k==steps-1:
             history.append(torch.stack([centre.detach(),angle.detach()]))
     log = torch.stack(history).cpu().numpy()
-    if not np.isfinite(log).all() or not all(torch.isfinite(p).all() for p in net.parameters()):
+    if not np.isfinite(log).all() or not torch.stack([torch.isfinite(p).all() for p in net.parameters()]).all():
         raise ValueError('Nonfinite YOLO fit')
     return net.eval().requires_grad_(False),dict(seconds=time.perf_counter()-start,device=str(device),
         seed=seed,steps=steps,batch=BATCH,params=sum(p.numel() for p in net.parameters()),
         losses=log.tolist(),torch=str(torch.__version__),recipe=RECIPE,
-        initial_encoder=initial_encoder)
+        initial_encoder=initial_encoder,incremental=incremental)

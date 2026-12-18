@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import math
+import os
 from pathlib import Path
 import secrets
 
@@ -19,11 +20,15 @@ from filament_model import arc, follow, resample, smooth_path
 from model_library import ModelLibrary
 
 
+FIT_FLAGS = ('update','mixed','fused')
+
+
 def fit_options(snapshot):
     """Key and fit with identical settings. Old journals have no starting model."""
     options = dict(method=snapshot['method'])
     if snapshot.get('start_model') is not None:
         options['start_model'] = snapshot['start_model']
+    options.update((k,snapshot[k]) for k in FIT_FLAGS if k in snapshot)
     return options
 
 
@@ -99,6 +104,7 @@ class FilamentSession:
         self.fit = Fitter(self.folder, config, device=device, library=self.library)
         self.journal = self.folder/'labels.json'
         self.busy = False
+        self._staging = None
         self.error = self.cached = None
         self.path_key, self.paths, self.joined = None, {}, {}
         self.identity = self.fit.key([])
@@ -172,6 +178,8 @@ class FilamentSession:
             raise ValueError('Unknown filament model')
         preset = self.presets[name]
         labels = deepcopy(self.config.get('initial',[])[:preset['n']])
+        for k in FIT_FLAGS:
+            snapshot.pop(k,None)
         snapshot['labels'][0] = labels
         snapshot.update(trained=deepcopy(labels),threshold=preset['threshold'],round=int(bool(labels)),start_model=None,
                         method=preset['method'],model_id=name,key=preset['key'],join=filament_join.settings())
@@ -260,7 +268,7 @@ class FilamentSession:
         self.model = model
         self.error = None
 
-    def _paths(self, i, cur, model):
+    def _paths(self, i, cur, model, *, ridge=None):
         """Join score-passing raw proposals before measuring or filtering length."""
         path_key = model['key'], cur['model_id']
         if self.path_key!=path_key:
@@ -275,7 +283,9 @@ class FilamentSession:
             if i in self.joined and self.joined[i][0]==tag:
                 return self.joined[i][1]
             if len(raw)>1:
-                raw = filament_join.join_fragments(raw,self.fit.ridge(model['key'],i),
+                if ridge is None:
+                    ridge = self.fit.ridge(model['key'],i)
+                raw = filament_join.join_fragments(raw,ridge,
                                                    self.fit.step,options,blocked=blocked)
         result = []
         for t in raw:
@@ -297,9 +307,19 @@ class FilamentSession:
         return paths if before_length else [p for p in paths if p['length_A']>=self.current['min_length_A']]
 
     def state(self):
+        if self._staging is not None:
+            # Publication replaces whole rows. Hand the HTTP writer an immutable
+            # snapshot while subsequent fields finish on the coordinator.
+            return dict(self._staging,fields=self._staging['fields'].copy(),
+                        progress=self._staging['progress'].copy())
         cur, config = self.current, self.config
         threshold = cur['threshold']
         floor = cur['min_length_A']
+        pending = self.pending
+        issue = None
+        if ('yolo' in self.methods and not cur.get('start_model')
+                and (cur['method']!='yolo' or pending)):
+            issue = self.fit.yolo_fit_issue(cur['labels'][0])
         joining = cur['join']['enabled']
         blocked = [rejected_paths(labels) for labels in cur['labels']] if joining else None
         tag = self.model['key'], cur['model_id'], threshold, floor, cur['join'], blocked
@@ -335,11 +355,10 @@ class FilamentSession:
                     refit_method=self.refit_method,
                     model_library=self.library.list('filament') if 'yolo' in self.methods else [],
                     start_model=cur.get('start_model'),can_save_model=self.can_save_model,
-                    yolo_fit_issue=(self.fit.yolo_fit_issue(cur['labels'][0])
-                                    if 'yolo' in self.methods and not cur.get('start_model') else None),
+                    yolo_fit_issue=issue,
                     trained_count=sum(t['kind']=='keep' for t in cur['trained']),
                     can_undo=self.cursor>0,can_redo=self.cursor+1<len(self.history),
-                    pending=self.pending,
+                    pending=pending,
                     summary=summary,fields=fields)
 
     def export(self):
@@ -427,6 +446,34 @@ class FilamentSession:
             path = self.points({'points':path})
         return dict(points=path.tolist())
 
+    def _stage(self, cur, visible, coordinator):
+        """Publish only display paths. The reviewed model and journal stay untouched."""
+        state = self.state()
+        total = len(state['fields'])
+        progress = dict(stage='training',field=visible,ready=0,total=total)
+        fields = [dict(row,predicted=[],originals=[],metrics=None,preview_kind=None)
+                  for row in state['fields']]
+        self._staging = dict(state,fields=fields,busy=True,pending=True,can_save_model=False,
+                             progress=progress,error=None,ridge=False,summary=None)
+        def publish(kind,i,raw,ridge):
+            if self._staging is None or self._staging['progress'] is not progress:
+                return
+            # The temporary key keeps path IDs and joining caches separate.
+            model = dict(key=cur['key'] if kind=='full' else 'preview-'+cur['key'],
+                         predictions={i:raw})
+            paths = self._paths(i,cur,model,ridge=ridge)
+            row = dict(fields[i],preview_kind=kind,
+                       predicted=[t for t in paths if t['length_A']>=cur['min_length_A']])
+            if cur['join']['enabled']:
+                row['originals'] = [t for t in raw if t['score']>=cur['threshold']]
+            fields[i] = row
+            if kind=='full':
+                progress['ready'] += 1
+                progress['stage'] = 'scoring'
+            else:
+                progress['stage'] = 'provisional'
+        return lambda *args:coordinator.submit(publish,*args)
+
     def edit(self, event, trainer, coordinator):
         self.check(event)
         action = event['action']
@@ -472,6 +519,11 @@ class FilamentSession:
             self.label(cur,event)
             self.commit(cur)
         elif action in ('start_model','clear_training','refit'):
+            parent = None
+            # Keep numerical settings in the journal so undo and reopening
+            # always resolve the actual reviewed fit, even after a restart.
+            for k in FIT_FLAGS:
+                cur.pop(k,None)
             if action=='start_model':
                 if 'yolo' not in self.fit_methods or 'model_id' not in event:
                     raise ValueError('Choose a filament YOLO starting model')
@@ -501,11 +553,24 @@ class FilamentSession:
                 labels = cur['labels'][0]
                 if not any(t['kind']=='keep' for t in labels):
                     raise ValueError('Accept one training trace first')
+                if method==cur['method'] and not self.pending:
+                    raise ValueError('No pending training edits')
+                if method=='yolo':
+                    engine = network(method)
+                    if engine.fused_training(self.fit.device):
+                        cur['fused'] = True
+                    if (os.environ.get('LIVE_PICKER_TWO_STAGE')!='0' and cur['method']=='yolo'
+                            and engine.can_update(cur['trained'],labels,provisional=True)):
+                        parent = dict(key=self.model['key'],sha256=self.model['weights_sha256'],
+                                      count=len(cur['trained']))
                 cur.update(trained=deepcopy(labels), round=cur['round']+1,method=method)
+            if cur['method']=='yolo' and network('yolo').mixed_inference(self.fit.device):
+                cur['mixed'] = True
             options = fit_options(cur)
             cur.update(model_id='custom',key=self.fit.key(cur['trained'],**options))
-            if action=='refit' and cur['key']==self.model['key']:
-                raise ValueError('No pending training edits')
+            if action=='refit' and cur['method']=='yolo':
+                visible = self.field(event) if 'field' in event else 0
+                options.update(visible=visible,parent=parent,on_field=self._stage(cur,visible,coordinator))
             self.busy, self.error = True, None
             def finish(future):
                 try:
@@ -513,10 +578,12 @@ class FilamentSession:
                 except Exception as exc:
                     self.error = str(exc)
                 finally:
+                    self._staging = None
                     self.busy = False
             try:
                 future = trainer.submit(self.fit.fit,cur['trained'],**options)
             except Exception:
+                self._staging = None
                 self.busy = False
                 raise
             future.add_done_callback(lambda f:coordinator.submit(finish,f))

@@ -131,6 +131,8 @@ def snapshot(session, folder, *, version, model_id):
                 diameter=session.config['diameter'], spacing=session.config['spacing'],
                 psize_A=session.fit.psize, shape=session.shape, trained_count=count,
                 training_uid=session.config['fields'][0]['uid'], recipe=_recipe(cur['method'],join))
+    if cur['method']=='yolo':
+        meta['mixed'] = model.get('mixed',False)
     with NamedTemporaryFile(dir=folder) as tmp:
         np.savez(tmp, metadata=json.dumps(meta, allow_nan=False), **arrays)
         tmp.flush()
@@ -141,13 +143,17 @@ def snapshot(session, folder, *, version, model_id):
     return meta
 
 
-def load(folder, meta, device='cpu', *, keep_curve=False):
+def load(folder, meta, device='cpu', *, keep_curve=False, mixed=None):
     """Return predict(plane, threshold=None, *, exposure_uid=None) on the reviewed grid."""
     data = (Path(folder)/'model.npz').read_bytes()
     if sha256(data).hexdigest() != meta.get('sha256'):
         raise ValueError('Filament model checksum mismatch')
     with np.load(io.BytesIO(data), allow_pickle=False) as stored:
         settings = json.loads(stored['metadata'].item())
+        # A changed environment must not silently change a reviewed fit or a
+        # paused run. The optional override supports paired precision tests.
+        if mixed is None:
+            mixed = settings.get('mixed',False)
         floor = minimum_length(settings.get('min_length_A',0.))
         join = filament_join.settings(settings.get('join'))
         if (settings.get('recipe') != _recipe(settings['method'],join) or floor!=minimum_length(meta.get('min_length_A',0.))
@@ -168,21 +174,13 @@ def load(folder, meta, device='cpu', *, keep_curve=False):
     width = settings['diameter']/settings['psize_A']
     step = settings['spacing']/settings['psize_A']
 
-    def predict(a, threshold=None, *, exposure_uid=None):
-        threshold = settings['threshold'] if threshold is None else threshold
-        if type(threshold) not in (int,float) or not 0<=threshold<=1:
-            raise ValueError('Expected a filament cutoff between zero and one')
+    def prepare_image(a):
         if (not isinstance(a,np.ndarray) or list(a.shape) != settings['shape']
                 or a.dtype != np.float32 or not np.isfinite(a).all() or not a.std()):
             raise ValueError('Invalid binned filament micrograph')
-        frame = Frame.prepare(a, width)
-        if net is not None:
-            # Keep CPU tracing and joining outside the shared GPU slot.
-            with gpu_scheduler.slot('production', device=device):
-                out = engine.outputs(net,frame)
-            ridge = engine.ridge(frame, out, levels)
-        else:
-            ridge = detect(frame,profile)
+        return Frame.prepare(a, width)
+
+    def paths_from_ridge(a, threshold, exposure_uid, ridge):
         raw = [t for t in trace(ridge,step) if t['score']>=threshold]
         if join['enabled'] and len(raw)>1:
             match = blocked.get(exposure_uid)
@@ -196,4 +194,23 @@ def load(folder, meta, device='cpu', *, keep_curve=False):
                 paths.append(path)
         return paths
 
+    def predict_deferred(a, threshold, frame, *, exposure_uid):
+        # The caller owns the device slot. Only arrays are needed afterwards.
+        out = engine.outputs(net,frame,mixed=mixed)
+        return lambda: paths_from_ridge(a, threshold, exposure_uid, engine.ridge(frame, out, levels))
+
+    def predict(a, threshold=None, *, exposure_uid=None):
+        threshold = settings['threshold'] if threshold is None else threshold
+        if type(threshold) not in (int,float) or not 0<=threshold<=1:
+            raise ValueError('Expected a filament cutoff between zero and one')
+        frame = prepare_image(a)
+        if net is None:
+            return paths_from_ridge(a, threshold, exposure_uid, detect(frame,profile))
+        with gpu_scheduler.slot('production', device=device):
+            decode = predict_deferred(a, threshold, frame, exposure_uid=exposure_uid)
+        return decode()
+
+    if net is not None:
+        predict.prepare_image = prepare_image
+        predict.predict_deferred = predict_deferred
     return predict

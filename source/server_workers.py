@@ -54,7 +54,8 @@ class Worker:
         # token cache or a Python user site. Only model paths are shared.
         env = {k:v for k,v in os.environ.items() if k in {
             'PATH','LANG','LC_ALL','LD_LIBRARY_PATH','CUDA_VISIBLE_DEVICES','CUDA_DEVICE_ORDER','CUDA_HOME',
-            'LIVE_PICKER_CS_WORKER',
+            'LIVE_PICKER_CS_WORKER','LIVE_PICKER_INCREMENTAL','LIVE_PICKER_MIXED_INFERENCE',
+            'LIVE_PICKER_FUSED_CROPS','LIVE_PICKER_ASYNC_BATCH','LIVE_PICKER_TWO_STAGE',
             'OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','SSL_CERT_FILE','SSL_CERT_DIR'}}
         env.update(HOME=str(home), XDG_CONFIG_HOME=str(home/'.config'),
                    YOLO_CONFIG_DIR=str(home/'yolo'), MPLCONFIGDIR=str(home/'mpl'),

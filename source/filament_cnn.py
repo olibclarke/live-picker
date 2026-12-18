@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import time
+from contextlib import nullcontext
 
 import numpy as np
 import torch
@@ -42,7 +43,7 @@ class LineNet(nn.Module):
         return torch.cat((self.centre(z), self.axis(z)), dim=1)
 
 
-def targets(frame, labels):
+def targets(frame, labels, *, cache=False):
     """Labels in a narrow tube of each open polyline, with axial tangent targets.
 
     Unmarked regions and extrapolations beyond the ends have zero loss weight.
@@ -50,11 +51,28 @@ def targets(frame, labels):
     """
     h,w = frame.pixels.shape
     width = frame.width
-    closest = np.full((h,w), np.inf)
-    junk = np.zeros((h,w), np.float32)
-    axis = np.zeros((2,h,w), np.float32)
-    anchors = {'keep':[], 'junk':[]}
-    for label in labels:
+    # Keep one immutable set of rasterized paths on the training frame only.
+    # The planes depend on geometry, never on the image intensities.
+    cache = cache and 20*h*w <= 32*1024**2
+    offset = 0
+    if cache:
+        grid = h,w,width,frame.scale
+        signatures = []
+        for t in labels:
+            p = np.asarray(t['points'],float)
+            signatures.append((t['kind'],p.shape,hashlib.sha256(p.tobytes()).digest()))
+        signatures = tuple(signatures)
+        saved = getattr(frame,'_target_prefix',None)
+        if saved and saved[0]==grid and signatures[:len(saved[1])]==saved[1]:
+            offset = len(saved[1])
+            closest,junk,axis = (a.copy() for a in saved[2])
+            anchors = {k:list(paths) for k,paths in saved[3]}
+    if not offset:
+        closest = np.full((h,w), np.inf)
+        junk = np.zeros((h,w), np.float32)
+        axis = np.zeros((2,h,w), np.float32)
+        anchors = {'keep':[], 'junk':[]}
+    for label in labels[offset:]:
         kind = label['kind']
         xy = np.asarray(label['points'],float)/frame.scale
         if kind not in anchors or xy.ndim!=2 or xy.shape[1]!=2 or len(xy)<2 or not np.isfinite(xy).all():
@@ -90,6 +108,12 @@ def targets(frame, labels):
             axis[1][region][near]=2*dx*dy
     if not anchors['keep']:
         raise ValueError('Keep at least one filament to train the CNN')
+    if cache:
+        planes = closest,junk,axis
+        paths = tuple((k,tuple(a)) for k,a in anchors.items())
+        for a in (*planes,*anchors['keep'],*anchors['junk']):
+            a.setflags(write=False)
+        frame._target_prefix = grid,signatures,planes,paths
     centre = np.exp(-.5*(closest/.145)**2)
     support = (closest<=.80)
     weight = np.where(support,1.+1.8*centre,3.*junk)
@@ -104,8 +128,8 @@ def rotate_axis(c,s,angle,flip):
     return c*u+s*v, (s*u-c*v)*flip
 
 
-def crops(frame, labels, steps, device, seed):
-    y,groups = targets(frame,labels)
+def crops(frame, labels, steps, device, seed, *, cache=False):
+    y,groups = targets(frame,labels,cache=cache)
     data = torch.from_numpy(y).to(device)[None]
     n = steps*BATCH
     rng = np.random.default_rng(seed)
@@ -139,10 +163,15 @@ def crops(frame, labels, steps, device, seed):
 def batch(source,k,generator):
     data,matrix,angle,flip,contrast,noise = source
     grid = F.affine_grid(matrix[k], (BATCH,1,SIDE,SIDE),align_corners=False)
+    noise_map = torch.randn((BATCH,SIDE,SIDE),device=data.device,generator=generator)
+    if data.is_cuda:
+        import fast_crops
+        fused = fast_crops.filament(data,grid,angle[k],flip[k],contrast[k],noise[k],noise_map)
+        if fused is not None:
+            return fused
     im,positive,weight,c,s,orient = F.grid_sample(
         data.expand(BATCH,-1,-1,-1),grid,align_corners=False).unbind(1)
     c,s = rotate_axis(c,s,angle[k],flip[k])
-    noise_map = torch.randn(im.shape,device=im.device,generator=generator)
     im = im*contrast[k]+noise_map*noise[k]
     return im[:,None],positive,weight,c,s,orient
 
@@ -206,19 +235,22 @@ def train(frame, labels, *, device='cpu', steps=STEPS, seed=SEED):
 
 
 @torch.inference_mode()
-def outputs(model,frame,views=4):
+def outputs(model,frame,views=4,*,mixed=False):
     """Average de-rotated logits and axial vectors over quarter turns."""
     x = torch.from_numpy(frame.pixels)[None,None].to(next(model.parameters()).device)
     total = None
-    for k in range(views):
-        crop = torch.rot90(x,k,(2,3)).contiguous(memory_format=torch.channels_last)
-        p = torch.rot90(model(crop),-k,(2,3))
-        if k%2:
-            p[:,1:].neg_()
-        if total is None:
-            total=p.contiguous()
-        else:
-            total.add_(p)
+    # Accumulate logits and direction vectors in float32 before calibration.
+    context = torch.autocast('cuda',dtype=torch.float16) if mixed and x.is_cuda else nullcontext()
+    with context:
+        for k in range(views):
+            crop = torch.rot90(x,k,(2,3)).contiguous(memory_format=torch.channels_last)
+            p = torch.rot90(model(crop).float(),-k,(2,3))
+            if k%2:
+                p[:,1:].neg_()
+            if total is None:
+                total=p.contiguous()
+            else:
+                total.add_(p)
     return (total[0]/views).cpu().numpy()
 
 

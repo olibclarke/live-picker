@@ -44,6 +44,10 @@ def _metadata(meta, recipe=None):
     if not isinstance(meta, dict):
         raise ValueError('Invalid YOLO checkpoint settings.')
     header = _HEADER
+    if 'mixed' in meta:
+        if type(meta['mixed']) is not bool or 'species' in meta:
+            raise ValueError('Invalid inference precision.')
+        header = header | {'mixed'}
     expected_recipe = teach_yolo.RECIPE
     if 'species' in meta:
         import species_joint
@@ -128,6 +132,8 @@ def reviewed_model(session, *, version, input_kind, model_id, species=None):
         meta.update(species_id=species, species=[r.copy() for r in preview['species']],
                     species_counts=preview['species_counts'].copy(),
                     diameter=row['diameter_A'], diameter_px=row['diameter_A']/src.pixel)
+    if not row and preview.get('mixed'):
+        meta['mixed']=True
     if preview.get('junk_fields'):
         meta.update({k:preview[k] for k in _JUNK})
     if preview.get('start_model'):
@@ -280,6 +286,22 @@ def load(folder, meta, device, *, min_score_gap=None, score_gap_power=False):
             if ranker.active!=meta['ranking']:
                 raise ValueError('Unexpected ranking factors.')
 
+    mixed = meta.get('mixed', False)
+
+    def native_points(selected):
+        # Teach uses continuous corner coordinates. The native batch writer
+        # expects zero-based pixel indices and adds half a pixel before binning.
+        return [dict(p,x=p['x']-.5,y=p['y']-.5) for p in selected]
+
+    def prepare_image(a):
+        shape, _ = teach_yolo.geometry(a.shape, diameter)
+        return teach_yolo._resized(a, shape)
+
+    def predict_deferred(a, threshold, resized, *, exposure_uid):
+        nms = teach_yolo.predict(net, a, diameter, min_score=threshold, mixed=mixed,
+                                 resized=resized, defer_nms=True)
+        return lambda: native_points(nms())
+
     @torch.inference_mode()
     def predict(a, threshold):
         # The shared YOLO preprocessing checks pixel values and dtype.
@@ -287,8 +309,6 @@ def load(folder, meta, device, *, min_score_gap=None, score_gap_power=False):
             raise ValueError('Expected a 2D micrograph.')
         if type(threshold) not in (int, float) or not 0 <= threshold <= 1:
             raise ValueError('Invalid YOLO cutoff.')
-        # Teach uses continuous corner coordinates. The native batch writer
-        # expects zero-based pixel indices and adds half a pixel before binning.
         # Discard weak candidates before suppression. The cutoff always
         # uses detector confidence, including for combined exports.
         if species:
@@ -306,11 +326,15 @@ def load(folder, meta, device, *, min_score_gap=None, score_gap_power=False):
             if gap is not None:
                 rows = rows[(rows[:, 3] > 0) & (rows[:, 3] >= gap), :3]
             return [dict(x=float(x)-.5,y=float(y)-.5,score=float(score)) for x,y,score in rows]
-        selected=teach_yolo.predict(net,a,diameter,min_score=threshold)
+        selected=teach_yolo.predict(net,a,diameter,min_score=threshold,mixed=mixed)
         if ranker:
             selected=ranker.apply(a,selected)
-        return [dict(p,x=p['x']-.5,y=p['y']-.5) for p in selected]
+        return native_points(selected)
 
+    # Joint decoding and combined ranking still need their original passes.
+    if not species and ranker is None:
+        predict.prepare_image = prepare_image
+        predict.predict_deferred = predict_deferred
     predict.combined = bool(ranker)
     predict.score_gap_power = score_gap_power
     return predict

@@ -501,6 +501,7 @@ dialog::backdrop{background:#050b12bb;backdrop-filter:blur(3px)}
           <span id="yolo-phase"></span> · <span id="yolo-elapsed" aria-hidden="true"></span>
         </p>
         <p id="yolo-current" hidden></p>
+        <button type="button" id="show-final" hidden>Clear selection and show final picks</button>
       </div>
       <div class="row space nowrap">
         <h2 id="review-title">Review</h2><div class="row nowrap"><span id="range" class="sub" title="Arrow keys move the preview. Shift+← or Shift+→ crosses a page edge. Space toggles a suggestion."></span>
@@ -775,7 +776,8 @@ $("gallery").style.setProperty("--columns",columns);
 const images=new Map(),scores=new Map(),descriptors=new Map(),skips=new Map();
 let catalog,state,field,img,threshold,tool="inspect",lastTrainingTool="inspect";
 let result=null,scorePending=null,scoreTimer,scoring=false,scoreFailed=false,changing=false;
-let pausedVersion=null,shiftBatch=null;
+let pausedVersion=null,shiftBatch=null,waitingFinal=null;
+const draft=()=>!!result?.info?.provisional;
 const updatesPaused=()=>pausedVersion!==null;
 const savingShiftEdits=()=>!!shiftBatch?.queue.length;
 const pauseKey=()=>"live-picker.pause."+state.sample;
@@ -790,7 +792,10 @@ const selected=()=>batches[source][index];
 // single-pick review. An empty set means the last choice was toggled off.
 let chosen=null;
 const pageStart=(i=index)=>Math.floor(Math.max(0,i)/perPage)*perPage;
-function clearSelection(){chosen=null;}
+function clearSelection(){
+  chosen=null;
+  if(waitingFinal)queueMicrotask(showFinal);
+}
 // The model and score cache cover all classes. The cursor, labels and gallery
 // always address one class. Keep global mark and proposal indices for edits.
 const speciesColors=[palette.picks,"#ff9deb","#ffc07a","#95f392","#b9a9ff","#fe8d75","#d2ec69","#74aaff"];
@@ -1117,6 +1122,7 @@ function lock(on,message="",keepCanvas=false){
       result=null;rebuild();scoreFailed=true;alertUser(delayedScoreError);delayedScoreError=null;
     }
     controls();
+    showFinal();
   }
 }
 function showCatalog(data){
@@ -1528,7 +1534,7 @@ const modelLibraryUI=(()=>{
   const input=()=>modelInput||state.input;
   const width=()=>state.diameter_A??state.diameter*state.pixel;
   const canSave=()=>state.yolo_available&&currentSuggestions()&&!scoreFailed&&positives()>0&&
-    result.info.trained&&!result.info.preview_only&&!!result.info.model_id;
+    result.info.trained&&!draft()&&!result.info.preview_only&&!!result.info.model_id;
   const fitText=()=>canSave()?
     [state.sample,inputName(input()),size(width()),plural(positives(),"centre")].join(" · "):
     updatesPaused()?"Resume updates and wait for a fit before saving.":
@@ -1545,7 +1551,7 @@ const modelLibraryUI=(()=>{
     $("models-status").dataset.error=String(error);
   }
   function buttons(){
-    const model=entry(select.value),disabled=busy||stale;
+    const model=entry(select.value),disabled=busy||stale||blocked();
     select.disabled=disabled;
     $("models-close").disabled=busy;
     saveName.disabled=disabled||!canSave();
@@ -1586,6 +1592,10 @@ const modelLibraryUI=(()=>{
     put("models-active",active);
     $("models-active").title=active;
     open.disabled=blocked();
+    if(dialog.open){
+      put("models-fit",fitText());
+      buttons();
+    }
   }
   open.onclick=async()=>{
     if(!available()||blocked()||dialog.open)return;
@@ -1859,7 +1869,7 @@ function finishShift(){
   shiftBatch=null;
   if(resume){
     pausedVersion=null;
-    if(!currentSuggestions())requery(selected(),true,index);
+    if(!currentSuggestions()||draft())requery(selected(),true,index);
   }
   if(!changing)controls();
 }
@@ -1897,7 +1907,7 @@ $("pause-updates").onclick=()=>{
   if(changing||shiftBatch||!state?.yolo_available||sizing)return;
   if(updatesPaused()){
     pausedVersion=null;
-    if(!currentSuggestions())requery(selected());
+    if(!currentSuggestions()||draft())requery(selected(),true,index);
   }else{
     clearTimeout(scoreTimer);scorePending=null;
     pausedVersion=state.version;
@@ -1914,7 +1924,7 @@ $("pause-updates").onclick=()=>{
 // At most one ranking request is in flight. Rapid marking coalesces to the
 // newest version. An older result may enter the cache but cannot repaint it.
 function requery(anchor=null,afterEdit=false,rank=0){
-  clearTimeout(scoreTimer);delayedScoreError=null;
+  clearTimeout(scoreTimer);delayedScoreError=null;waitingFinal=null;
   scoreAnchor=anchor;scoreFailed=false;scorePending=null;
   if(updatesPaused()){
     // A frozen combined preview still contains the original YOLO scores.
@@ -1925,7 +1935,8 @@ function requery(anchor=null,afterEdit=false,rank=0){
   }
   const key=scoreKey();
   // Production must refresh the exact model identity frozen by the server.
-  const cached=catalog.production ? null : scores.get(key)||null;
+  const saved=scores.get(key);
+  const cached=catalog.production||saved?.info.provisional?null:saved||null;
   // Only label edits preserve the previous YOLO suggestions. Moving to a
   // different image, changing sampling or switching input clears the overlay.
   const refit=afterEdit&&hasDetector();
@@ -1933,18 +1944,35 @@ function requery(anchor=null,afterEdit=false,rank=0){
   rebuild(anchor,rank);
   if(!state.yolo_available||!hasDetector()||cached)return;
   const body={sample:state.sample,version:state.version,engine,input:modelInput,field:field.id,ranking};
-  const queue=()=>{
-    if(updatesPaused()||key!==scoreKey())return;
-    scorePending={key,body};
-    runScore();
-  };
-  if(refit)scoreTimer=setTimeout(queue,450);
+  const quick=refit&&!joint()&&ranking==="yolo";
+  const queue=()=>queueScore(key,quick?{...body,provisional:true}:body);
+  if(refit)scoreTimer=setTimeout(queue,quick?120:450);
   else queue();
 }
+function queueScore(key,body){
+  if(updatesPaused()||key!==scoreKey())return;
+  scorePending={key,body};
+  runScore();
+}
+// Preserve the exact gallery indices during grouped review. A final result
+// arriving during a brush stroke must also wait for the gesture to finish.
+function showFinal(){
+  if(!waitingFinal||chosen?.size>1||drag||changing||updatesPaused())return;
+  const {key,scored}=waitingFinal;
+  waitingFinal=null;
+  if(key!==scoreKey())return;
+  const anchor=selected()||scoreAnchor;
+  result=scored;rebuild(anchor,index);controls();
+}
+$("show-final").onclick=()=>{clearSelection();showFinal();};
+window.addEventListener("pointerup",()=>queueMicrotask(showFinal));
+window.addEventListener("pointercancel",()=>queueMicrotask(showFinal));
+
 async function runScore(){
   if(scoring)return;
   scoring=true;
   try{
+    modelLibraryUI();
     while(scorePending&&!updatesPaused()){
       const {key,body}=scorePending;
       scorePending=null;
@@ -1954,15 +1982,33 @@ async function runScore(){
             (body.input&&scored.input!==body.input)||
             scored.sample!==body.sample)
           throw new Error("Scoring returned a different revision. Reload to synchronize.");
+        // Pausing also freezes the cached gallery for this revision.
+        if(updatesPaused())continue;
         scores.set(key,scored);
         if(scores.size>10)scores.delete(scores.keys().next().value);
         if(key!==scoreKey())continue;
         if(scorePending?.key===key)scorePending=null;
+        if(scored.info.provisional){
+          // A separate request never reuses the draft weights. A new edit,
+          // pause or field switch cancels this idle timer.
+          clearTimeout(scoreTimer);
+          scoreTimer=setTimeout(()=>queueScore(key,{...body,provisional:false}),650);
+        }else if(draft()&&currentSuggestions()&&(chosen?.size>1||drag||changing)){
+          waitingFinal={key,scored};
+          if(!changing)controls();
+          continue;
+        }
+        const anchor=selected()||scoreAnchor;
         result=scored;
-        rebuild(selected()||scoreAnchor,index);
+        rebuild(anchor,index);
         if(!changing)controls();
       }catch(e){
         if(updatesPaused()||key!==scoreKey())continue;
+        if(body.provisional){
+          // A failed quick pass must never prevent the regular full fit.
+          scorePending={key,body:{...body,provisional:false}};
+          continue;
+        }
         if(changing){delayedScoreError=e.message;continue;}
         result=null;rebuild();
         scoreFailed=true;alertUser(e.message);
@@ -1983,7 +2029,7 @@ function rememberView(){
   history.replaceState(null,"","?"+query(args));
 }
 function productionLink(){
-  if(catalog?.production!==true||!state.yolo_available||sizing||changing||scoreFailed||
+  if(catalog?.production!==true||!state.yolo_available||sizing||changing||scoreFailed||draft()||
      !result?.info?.model_id||result.version!==state.version||result.input!==modelInput||
      result.engine!==engine||result.sample!==state.sample||result.field!==field.id)return null;
   const args={run:"yolo",sample:state.sample,version:state.version,
@@ -2096,6 +2142,7 @@ function queueSimilarity(){
   const body={sample:state.sample,version:state.version,field:field.id,input:preview.input,
     model_id:preview.info.model_id,source:kind,example:ref.example,cutoff:cutoff()};
   Object.assign(body,speciesArgs(),gapArgs());
+  if(preview.info.provisional)body.provisional=true;
   if(!currentSuggestions())body.frozen_version=pausedVersion;
   ccJob=body;
   const current=()=>ccJob===body&&similar===ref&&result===preview&&state.version===body.version&&
@@ -2223,6 +2270,16 @@ function rebuild(anchor=null,rank=0){
 }
 // Keep the gallery controls stationary as the fit changes.
 function yoloFeedback(show,pending){
+  $("show-final").hidden=!waitingFinal||updatesPaused()||!show;
+  if(show&&draft()&&currentSuggestions()&&!updatesPaused()){
+    clearInterval(yoloClock);yoloClock=null;
+    $("yolo-feedback").hidden=false;
+    $("yolo-progress").hidden=true;
+    $("yolo-current").hidden=false;
+    put("yolo-current",waitingFinal?"Full fit ready · Selection held on provisional picks":
+        "Provisional picks · Keep labeling while the full model updates");
+    return;
+  }
   if(updatesPaused()){
     clearInterval(yoloClock);yoloClock=null;
     $("yolo-feedback").hidden=false;
@@ -2283,11 +2340,11 @@ function controls(){
   const ready=hasDetector();
   modelLibraryUI();
   yoloFeedback(state.yolo_available&&ready&&!scoreFailed,pending);
-  $("status").dataset.scoring=String(pending);
+  $("status").dataset.scoring=String(pending||draft());
   $("status").dataset.paused=String(paused);
   put("status",!state.yolo_available?"YOLO unavailable · Labels only":paused?"YOLO paused · Labels saved":pending?"Updating YOLO…":
     scoreFailed?"Scoring failed":!ready?"Add a positive centre to start":
-    "YOLO · "+(result.info.cached?"Cached · ":"")+fmt(result.ms,0)+" ms");
+    draft()?"YOLO · Provisional picks":"YOLO · "+(result.info.cached?"Cached · ":"")+fmt(result.ms,0)+" ms");
   put("n-positive",positive);put("centre-unit",positive===1?"centre":"centres");put("n-negative",negative);
   $("import-picks").hidden=!state.pick_import;
   $("import-picks").disabled=!!sizing;
@@ -2302,14 +2359,14 @@ function controls(){
   $("reset").hidden=$("reset").disabled;
   if(sizing)for(const id of ["undo","redo","example","reset"])$(id).disabled=true;
   const needsRefresh=paused&&ready&&!currentSuggestions();
-  $("export").disabled=pending||scoreFailed||needsRefresh;
-  $("export").title=needsRefresh?"Resume updates to export current picks.":
+  $("export").disabled=pending||scoreFailed||needsRefresh||draft();
+  $("export").title=draft()?"Wait for final picks before exporting.":needsRefresh?"Resume updates to export current picks.":
     joint()?"Save all labels and this field’s "+target().name+" picks above its cutoff as JSON":
     "Save all labels and this field’s model picks above the cutoff as JSON";
   const button=$("run-yolo");
   button.hidden=catalog.production!==true||!state.yolo_available;
   button.disabled=button.hidden||!productionLink()||(joint()&&!positive);
-  button.title=!ready?"Mark a positive centre or choose a saved model first.":
+  button.title=draft()?"Wait for the full fit before starting a run.":!ready?"Mark a positive centre or choose a saved model first.":
     joint()&&!positive?"Add a centre for "+target().name+" first.":
     sizing?"Apply or cancel your diameter change first.":needsRefresh?"Resume updates before starting a run.":pending?"Waiting for scoring…":
     joint()?"Choose the export cutoff and destination for "+target().name+".":
@@ -2424,7 +2481,7 @@ function diagnostics(){
     "Mark clear centres to fine-tune YOLO. Click or paint false positives to teach it what to avoid."+
     (result?.info.junk_fields?" CryoSPARC junk masks provide weak negatives on "+plural(result.info.junk_fields,"training image")+".":"")+
     (catalog.device.toLowerCase().startsWith("cpu")?" Updates can be slow on CPU.":"");
-  const batch=catalog.production!==true||!result?.info?.model_id||result.version!==state.version?"":
+  const batch=catalog.production!==true||draft()||!result?.info?.model_id||result.version!==state.version?"":
     joint()?" Run YOLO exports one species at a time.":" Run YOLO uses this model with a separate export cutoff.";
   put("result-note",note+batch+(available>displayLimit?" Showing "+displayLimit+" of "+available+" suggestions.":""));
   $("model-details").hidden=result?.version!==state.version;
@@ -2617,6 +2674,7 @@ function select(key,i,toggle=false,origin="tile"){
   }else chosen=group?new Set([item]):null;
   source=key;
   browse(i,origin!=="canvas");
+  showFinal();
 }
 function focusPreview(){
   $("gallery").querySelector('[aria-current="true"]')?.focus({preventScroll:true});
@@ -2685,6 +2743,7 @@ function classify(kind){
     result.picks.forEach((p,i)=>{if(chosen.has(p))indices.push(i);});
     if(indices.length!==chosen.size)return alertUser("Suggestions changed. Select the centres again.");
     const args={field:field.id,model_id:result.info.model_id,input:result.input,indices};
+    if(draft())args.provisional=true;
     if(!currentSuggestions())args.frozen_version=pausedVersion;
     return edit(kind==="negative"?"reject":"accept",args);
   }

@@ -165,6 +165,23 @@ python source/teach_app.py --folder /path/to/images --pixel-size 1.1 --diameter 
 
 Use `--training N` for the first N files in filename order. The default is one. This mode saves labels locally and has no connected batch actions.
 
+## Preview and production speed
+
+After you add labels to a fitted model, a **Provisional** overlay can appear while YOLO refits. These suggestions may change. Only the full fit can be saved or used for production. It starts from the original weights or your selected starting model.
+
+- **Single particles** use an 8-step preview for additions up to 32 marks and strokes in the standard single-species YOLO view. The full refit starts after 650 ms without another edit following the preview. Other edits go straight to a full fit.
+- **Filaments** use a 24-step preview after you append traces. The visible micrograph gets the first overlay from the full fit too. Saving and export unlock when all fields finish.
+- **Production** overlaps image preparation, inference and decoding where supported. Picks and checkpoints stay in source order. Reusing saved weights avoids small differences that can arise between independent GPU refits.
+
+To change the defaults, set these variables before starting the picker and restart any shared server.
+
+| Setting | Effect |
+| --- | --- |
+| `LIVE_PICKER_TWO_STAGE=0` | Skip provisional overlays. |
+| `LIVE_PICKER_ASYNC_BATCH=0` | Run the production stages serially. |
+| `LIVE_PICKER_FUSED_CROPS=1` | Try experimental Triton training crops on compatible CUDA systems. The first fit includes compilation time. |
+| `LIVE_PICKER_MIXED_INFERENCE=1` | Try experimental FP16 inference on CUDA. Scores and borderline picks can change. The job snapshot retains this setting. |
+
 ## Storage and updates
 
 Keep `~/.local/share/live-picker/` private and backed up. It stores environments, weights and samples, including images and labels. Personal logins use separate account folders. To override storage use `--root` with a private sample directory per instance and account. Only one picker should own a directory at a time.

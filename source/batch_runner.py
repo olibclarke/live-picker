@@ -175,7 +175,7 @@ def _score_flags(predict):
 
 
 @contextmanager
-def _device_workers(predictors, items, threshold, filament, paused):
+def _device_workers(predictors, items, threshold, filament, paused, *, staged):
     """Give each inference thread its own model and let free threads take the next image."""
     if predictors is None:
         yield None
@@ -189,32 +189,57 @@ def _device_workers(predictors, items, threshold, filament, paused):
         worker.predict = available.get_nowait()
 
     @torch.inference_mode()
-    def infer(i, prepared):
-        image = prepared.result()
-        if image is None or paused.is_set():
+    def finish(image, decode):
+        if paused.is_set():
             return None
+        return image, decode()
+
+    @torch.inference_mode()
+    def infer(i, prepared):
+        data = prepared.result()
+        if data is None or paused.is_set():
+            return None
+        image, features = data if staged else (data, None)
         predict = worker.predict
         device = torch.device(predict.device)
         # CUDA's current device and inference mode are both thread-local.
         with torch.cuda.device(device) if device.type == "cuda" else nullcontext():
-            if filament:
+            if filament and not staged:
                 # The filament predictor releases the GPU before CPU tracing.
                 paths = predict(image, threshold, exposure_uid=items[i]["uid"])
                 return image, paths
             with gpu_scheduler.slot('production', cancel=paused, device=predict.device) as granted:
                 if not granted or paused.is_set():
                     return None
-                return None, predict(image, threshold)
+                if not staged:
+                    return None, predict(image, threshold)
+                decode = predict.predict_deferred(image, threshold, features,
+                                                  exposure_uid=items[i]["uid"])
+            # Only the device thread touches the model. The decoder owns
+            # CPU arrays and can run concurrently with the next forward.
+            return decoders.submit(finish, image if filament else None, decode)
 
+    decoders = None
+    if staged:
+        # Filament tracing and joining are more expensive than particle NMS.
+        decoders = ThreadPoolExecutor(max_workers=min(4, len(predictors)*(2 if filament else 1)),
+                                      thread_name_prefix="decode")
     pool = ThreadPoolExecutor(max_workers=len(predictors), initializer=bind,
                               thread_name_prefix="inference")
     try:
         def submit(indices, prepared):
             # map yields in input order even when the last image finishes first.
-            return pool.map(infer, indices, prepared)
+            pending = pool.map(infer, indices, prepared)
+            if staged:
+                # Resolve both levels in source order on the writer thread.
+                # No worker waits for another task in its own executor.
+                return (job.result() if job is not None else None for job in pending)
+            return pending
         yield submit
     finally:
         pool.shutdown(cancel_futures=True)
+        if decoders is not None:
+            decoders.shutdown(cancel_futures=True)
 
 
 @torch.inference_mode()
@@ -229,6 +254,8 @@ def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, dia
     when the production job has reordered or subset the fields.
     For parallel inference, supply one replica per device in predict_planes.
     Batch size grows to at least the replica count so all devices can work.
+    CPU preparation and decoding overlap inference when all replicas support
+    both stages. Set LIVE_PICKER_ASYNC_BATCH=0 to run each replica serially.
     Use parallel readers only for a thread-safe source. Rows always commit in
     manifest order and at most one more batch is prepared ahead of inference.
     """
@@ -275,6 +302,9 @@ def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, dia
         if predict_plane is None or positive(spacing,"segment spacing") < pixel:
             raise ValueError("A filament model and a spacing of at least one pixel are required")
     device = next(net.parameters(), torch.empty(0)).device if net is not None else None
+    staged = (predict_planes is not None and os.environ.get("LIVE_PICKER_ASYNC_BATCH", "1") == "1"
+              and all(callable(getattr(p, "prepare_image", None))
+                      and callable(getattr(p, "predict_deferred", None)) for p in predict_planes))
 
     @torch.inference_mode()
     def prepare(i):
@@ -286,6 +316,10 @@ def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, dia
             raise ValueError(f"Invalid binned image for UID {items[i]['uid']}")
         # Teach consumes full binned planes. A second downsample would
         # silently change model coordinates.
+        if staged:
+            # The replicas share one frozen grid. Preparation is CPU-only and
+            # independent of which device becomes available for this image.
+            return a, predict_plane.prepare_image(a)
         return a if predict_plane is not None else binned_input(a)
 
     checkpoint = folder / "picks.commit.json"
@@ -305,7 +339,7 @@ def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, dia
         if net is not None:
             net.eval()
         with (ThreadPoolExecutor(max_workers=min(batch_size,read_workers), thread_name_prefix="micrograph") as pool,
-              _device_workers(predict_planes, items, threshold, filament, paused) as infer):
+              _device_workers(predict_planes, items, threshold, filament, paused, staged=staged) as infer):
             def ahead(start):
                 indices = range(start, min(start+batch_size,total))
                 if infer is not None:

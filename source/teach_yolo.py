@@ -6,6 +6,7 @@ All labels, including brush regions, are transformed with each training tile.
 No object detector imports or downloads occur when using other engines.
 """
 from collections import OrderedDict
+from copy import deepcopy
 from hashlib import sha256
 from importlib.metadata import version, PackageNotFoundError
 import json
@@ -21,6 +22,8 @@ import numpy as np
 import torch
 from torch import nn
 import torch.nn.functional as F
+
+import fast_crops
 
 RECIPE='yolo11n-centers-1'
 DEFAULT_THRESHOLD=.60
@@ -237,11 +240,11 @@ def _region_points(samples,field,mask):
 
 class _Crops:
     """Draw a marked point then place it randomly inside a rotated tile."""
-    def __init__(self, train, labels, device, seed, brush=None, junk=None, *, brush_bits=False):
+    def __init__(self, train, labels, device, seed, brush=None, junk=None, *, brush_bits=False, bands=None):
         if not train or set(labels)!=set(train):
             raise ValueError('Provide matching training and label keys')
         keys = list(train)
-        self.images=[_channels([train[k]],device) for k in keys]
+        self.images=[bands[k] if bands is not None else _channels([train[k]],device) for k in keys]
         self.regions=self.paint_points=self.junk_points=None
         self.brush_bits=brush_bits
         if brush or junk:
@@ -272,6 +275,7 @@ class _Crops:
             self.images=torch.cat(self.images)
             if self.regions is not None:
                 self.regions=torch.cat(self.regions)
+        self.fast_images = fast_crops.prepare(self.images)
         length = max(map(len, labels.values()))
         points = np.zeros((len(keys), length, 3), np.float32)
         points[:, :, 2] = -1
@@ -330,12 +334,14 @@ class _Crops:
         offset = (rand[3:5].T[:, None]-.5)*.65*SIDE
         def source(grid):
             return (grid-offset).bmm(matrix)*zoom[:,None,None]+center[:,None]
-        grid = source(self.grid).view(BATCH,SIDE,SIDE,2)
-        tile = self._sample(self.images,fields,grid*(2/size[:,None])-1,'bilinear','reflection')
-        gain = .8 + .4*rand[5,:,None,None,None]
-        bias = .44 + .12*rand[6,:,None,None,None]
-        noise = torch.randn(tile.shape,device=self.device,generator=self.rng)
-        tile = ((tile-.5)*gain+bias+noise*(.025*rand[7,:,None,None,None])).clamp(0,1)
+        noise = torch.randn((BATCH,3,SIDE,SIDE),device=self.device,generator=self.rng)
+        tile = fast_crops.particle(self.fast_images,fields,matrix,offset,zoom,center,rand,noise)
+        if tile is None:
+            grid = source(self.grid).view(BATCH,SIDE,SIDE,2)
+            tile = self._sample(self.images,fields,grid*(2/size[:,None])-1,'bilinear','reflection')
+            gain = .8 + .4*rand[5,:,None,None,None]
+            bias = .44 + .12*rand[6,:,None,None,None]
+            tile = ((tile-.5)*gain+bias+noise*(.025*rand[7,:,None,None,None])).clamp(0,1)
         xy = (pts[...,:2]-center[:,None]).bmm(matrix.transpose(1,2))/zoom[:,None,None]+offset+SIDE/2
         # Reflection fills only the CNN context. No mirrored targets or
         # background penalties are assigned to reflected image locations.
@@ -445,14 +451,14 @@ def _step_groups(model):
                  lr=rate,peak=rate) for layers,rate in zip(sections,(.0003,.0009,.002))]
 
 
-def _prepare(images,marks,strokes,diameter):
+def _prepare(images,marks,strokes,diameter,*,resized=None):
     from teach_unet import painted_pixels
     keys=sorted({m['field'] for m in (*marks,*strokes)})
     train,labels,brush={},{},{}
     for i in keys:
         image=images[i]
         shape,(sx,sy)=geometry(image.shape,diameter)
-        train[i]=_resized(image,shape)
+        train[i]=_resized(image,shape) if resized is None else resized[i]
         ms=[m for m in marks if m['field']==i]
         labels[i]=[[m['x']*sx,m['y']*sy,int(m['kind']=='positive')] for m in ms]
         paths=[s for s in strokes if s['field']==i]
@@ -497,9 +503,9 @@ def native_bf16(device):
             and torch.cuda.is_bf16_supported())
 
 
-def _train(train,labels,brush,device,weights,seed,steps,*,pretrained=True,junk=None,initial=None,light=False):
+def _train(train,labels,brush,device,weights,seed,steps,*,pretrained=True,junk=None,initial=None,light=False,bands=None,cancel=None):
     net=initial if initial is not None else _model(weights,device,seed,pretrained)
-    crops=_Crops(train,labels,device,seed,brush,junk)
+    crops=_Crops(train,labels,device,seed,brush,junk,bands=bands)
     anchors,strides=_anchors(device)
     opt=torch.optim.AdamW(_step_groups(net),weight_decay=.0005,fused=device.type=='cuda')
     net.train()
@@ -520,6 +526,8 @@ def _train(train,labels,brush,device,weights,seed,steps,*,pretrained=True,junk=N
     history=[]
     mixed=native_bf16(device)
     for i in range(steps):
+        if cancel is not None and cancel.is_set():
+            raise ValueError('YOLO preview superseded. Score the current annotations again.')
         factor=min(1.,(i+1)/8)*(.55+.45*math.cos(math.pi*i/steps))
         for group in opt.param_groups:
             group['lr']=group['peak']*factor
@@ -701,9 +709,29 @@ def _correct_rejections(net, images, tiles):
     net.register_buffer('rejection_projection',model)
 
 
-def _run_model(net,tiles):
-    if not hasattr(net,'rejection_projection'):return net(tiles)[0]
-    decoded,features=_with_features(net,tiles)
+def _mixed_forward(net, tiles):
+    """Use FP16 convolution in the YOLO11 backbone and neck, FP32 in Detect."""
+    x, saved = tiles, []
+    with torch.autocast('cuda', dtype=torch.float16):
+        for layer in net.model[:-1]:
+            if layer.f != -1:
+                x = saved[layer.f] if isinstance(layer.f,int) else [
+                    x if i == -1 else saved[i] for i in layer.f]
+            x = layer(x)
+            saved.append(x if layer.i in net.save else None)
+    head = net.model[-1]
+    features = [saved[i].float() for i in head.f]
+    return head(list(features))[0], features
+
+
+def _run_model(net,tiles,*,mixed=False):
+    if mixed:
+        decoded,features=_mixed_forward(net,tiles)
+        if not hasattr(net,'rejection_projection'):
+            return decoded
+    else:
+        if not hasattr(net,'rejection_projection'):return net(tiles)[0]
+        decoded,features=_with_features(net,tiles)
     model=net.rejection_projection
     xy=decoded[:,:2].transpose(1,2)
     x=_suppression_features(features,xy)
@@ -734,12 +762,18 @@ def _nms(candidates,spacing,limit=None):
 
 
 @torch.inference_mode()
-def predict(net,plane,diameter_px,*,limit=None,min_score=None):
+def predict(net,plane,diameter_px,*,limit=None,min_score=None,resized=None,defer_nms=False,mixed=None):
     """Decode one plane on the selected particle grid, returning Teach centers."""
     old_h,old_w=plane.shape
     (h,w),(sx,sy)=geometry(plane.shape,diameter_px)
-    resized=_resized(plane,(h,w))
+    if resized is None:
+        resized=_resized(plane,(h,w))
+    elif resized.shape!=(h,w):
+        raise ValueError('Resized image does not match the detector grid')
     device=next(net.parameters()).device
+    if mixed is None:
+        mixed = os.environ.get('LIVE_PICKER_MIXED_INFERENCE')=='1'
+    compact = defer_nms and device.type=='cuda' and min_score is not None
     channels=_channels([resized],device)[0]
     if min(h,w)<SIDE:
         channels=F.pad(channels,(0,max(0,SIDE-w),0,max(0,SIDE-h)),mode='replicate')
@@ -748,7 +782,12 @@ def predict(net,plane,diameter_px,*,limit=None,min_score=None):
     for start in range(0,len(windows),24):
         group=windows[start:start+24]
         tiles=torch.stack([channels[:,y:y+SIDE,x:x+SIDE] for x,y,*_ in group])
-        raw=_run_model(net,tiles.contiguous(memory_format=torch.channels_last))
+        tiles=tiles.contiguous(memory_format=torch.channels_last)
+        raw=_run_model(net,tiles,mixed=True) if mixed and device.type=='cuda' else _run_model(net,tiles)
+        if compact:
+            # Keep original tile and anchor order, including tied scores.
+            parts.append(raw[:,[0,1,4]].transpose(1,2))
+            continue
         decoded=raw[:,[0,1,4]].transpose(1,2).cpu().numpy()
         if not np.isfinite(decoded).all():
             raise ValueError('Nonfinite YOLO prediction')
@@ -765,18 +804,105 @@ def predict(net,plane,diameter_px,*,limit=None,min_score=None):
             part[:,:2]/=(sx,sy)
             part[:,:2]=part[:,:2].clip((.5,.5),(old_w-.5,old_h-.5))
             parts.append(part)
-    return _nms(np.concatenate(parts),diameter_px*.4,limit)
+    if compact:
+        candidates = _compact(torch.cat(parts),windows,min_score).cpu().numpy()
+        if not np.isfinite(candidates).all():
+            raise ValueError('Nonfinite YOLO prediction')
+        candidates[:,:2]/=(sx,sy)
+        candidates[:,:2]=candidates[:,:2].clip((.5,.5),(old_w-.5,old_h-.5))
+    else:
+        candidates = np.concatenate(parts)
+    def suppress():
+        return _nms(candidates,diameter_px*.4,limit)
+    return suppress if defer_nms else suppress()
+
+
+def _compact(rows, windows, threshold):
+    # Round the interval endpoint up to the next representable float if
+    # needed. The old path promotes each float32 confidence to float64.
+    low = np.float32(threshold)
+    if float(low) < threshold:
+        low = np.nextafter(low, np.float32(np.inf))
+    bounds = rows.new_tensor(windows)[:,None]
+    rows[:,:,:2] += bounds[:,:,:2]
+    x,y,score = rows.unbind(2)
+    owned = ((x>=bounds[:,:,2]) & (x<bounds[:,:,4]) &
+             (y>=bounds[:,:,3]) & (y<bounds[:,:,5]))
+    # Pass errors to the same finite check, even for discarded proposals.
+    return rows[(owned & (score>=float(low))) | ~torch.isfinite(rows).all(2)]
+
+
+class _TrainingCache:
+    """Bounded, per-engine cache of image-only data. Rebuild supervision on every edit."""
+    def __init__(self, limit=256*1024**2):
+        self.limit=limit
+        self.frames=OrderedDict()
+        self.size=0
+
+    @staticmethod
+    def identify(images, keys, diameter):
+        # Check geometry and content even when the source field ID is reused.
+        return {i:(i,geometry(images[i].shape,diameter)[0],images[i].shape,
+                   sha256(np.ascontiguousarray(images[i])).hexdigest()) for i in keys}
+
+    def prepare(self, images, identities, device):
+        resized,bands={},{}
+        for i,k in identities.items():
+            a,shape=images[i],k[1]
+            if k in self.frames:
+                self.frames.move_to_end(k)
+                resized[i],bands[i],_=self.frames[k]
+                continue
+            plane=_resized(a,shape)
+            weight=plane.nbytes*4
+            while self.frames and self.size+weight>self.limit:
+                self.size-=self.frames.popitem(last=False)[1][2]
+            channels=_channels([plane],device)
+            resized[i],bands[i]=plane,channels
+            if weight<=self.limit:
+                self.frames[k]=(plane,channels,weight)
+                self.size+=weight
+        return resized,bands
+
+
+def _extends(old, new):
+    if old is None:
+        return False
+    config,marks,strokes,fields=old
+    opts,m,s,images=new
+    # An eight-step update samples at most 64 tiles. Keep large imports
+    # and heavily annotated images on the regular schedule.
+    return (config==opts and len(marks)+len(strokes)<len(m)+len(s)<=32
+            and m[:len(marks)]==marks and s[:len(strokes)]==strokes
+            and fields.items()<=images.items())
 
 
 class YoloEngine:
-    """Refit each changed label state from verified weights, cache exact revisions."""
-    def __init__(self,device):
+    """Only full, reproducible fits are installed in a managed session."""
+
+    @property
+    def two_stage(self):
+        return self._managed and os.environ.get('LIVE_PICKER_TWO_STAGE','1')!='0'
+
+    def __init__(self,device,*,managed=False):
         self.device=torch.device(device)
         self._models=OrderedDict()
+        self._managed=managed
+        self._revisions={}
         self._lock=RLock()
+        self._frames=_TrainingCache()
+        self._parent=None
         self._bank_key=None
         self._bank=None
         self._frozen=None
+
+    def activate(self,model_id):
+        # The coordinator publishes a revision only after checking its version.
+        # A superseded request cannot silently become the next starting model.
+        with self._lock:
+            self._parent=next(((key,self._revisions[key])
+                              for key,(_,info,_) in reversed(self._models.items())
+                              if info['model_id']==model_id and key in self._revisions),None)
 
     def get_model(self,model_id):
         with self._lock:
@@ -802,7 +928,7 @@ class YoloEngine:
         return self._bank
 
     def score(self,images,marks,field,diameter,*,strokes=(),masks=None,start_model=None,library=None,
-              light=False,calibration_source=None,ranking='yolo'):
+              light=False,calibration_source=None,ranking='yolo',provisional=False,cancel=None):
         if ranking not in ('yolo','combined'):
             raise ValueError('Choose YOLO only or combined scoring.')
         start=perf_counter()
@@ -827,6 +953,21 @@ class YoloEngine:
         light = bool(light and start_model and positives)
         # Give larger label sets a proportional budget for drawing corrections.
         steps = min(STEPS,max(8,math.ceil(positives/4))) if light else STEPS
+        # A preview can borrow a published detector. A normal managed request
+        # always starts again from the original seed or selected library model.
+        # The standalone experimental API still supports incremental-only tests.
+        experiment=not self._managed and os.getenv('LIVE_PICKER_INCREMENTAL')=='1'
+        # Ranking does not change the detector's cache key. Only the plain
+        # YOLO view may display a provisional result.
+        staged=self.two_stage and not light and 0<len(marks)+len(strokes)<=32
+        incremental=(experiment or staged) and bool(positives)
+        try_short=experiment or (staged and provisional and ranking=='yolo')
+        mixed=os.getenv('LIVE_PICKER_MIXED_INFERENCE')=='1' and self.device.type=='cuda'
+        revision=None
+        if incremental:
+            identities=self._frames.identify(images,keys,diameter)
+            revision=((start_model,diameter,light,fast_crops.enabled()),deepcopy(marks),deepcopy(strokes),
+                      {i:(identities[i],mask_ids.get(i)) for i in keys})
         bank=(self._calibration(calibration_source,start_model,diameter)
               if ranking=='combined' or not positives else None)
         # Rejections can update the contrastive ranker before the first
@@ -834,7 +975,9 @@ class YoloEngine:
         can_rank=bool(positives or bank is not None)
         key=sha256(json.dumps([start_model,diameter,marks if can_rank else [],
                                strokes if positives else [],mask_ids if can_rank else {},
-                               light,bool(calibration_source)],sort_keys=True,allow_nan=False).encode()).hexdigest()
+                               light,bool(calibration_source),incremental,fast_crops.enabled(),
+                               identities if incremental else None],
+                              sort_keys=True,allow_nan=False).encode()).hexdigest()
         with self._lock:
             cached=self._models.get(key)
             if cached is not None:
@@ -845,29 +988,48 @@ class YoloEngine:
                 # the ranking fitted to the previous rejections.
                 cached=next(((net,info,None) for net,info,_ in self._models.values()
                              if info.get('preview_only') and info['start_model']==start_model),None)
+            parent=None
+            if incremental and try_short and cached is None and self._parent is not None:
+                old_key,old=self._parent
+                if _extends(old,revision) and old_key in self._models:
+                    prev,old_info,_=self._models[old_key]
+                    if old_info.get('depth',0)<6:
+                        parent=(prev,old_info)
+        transient=self._managed and parent is not None
         if cached is None:
             ok,reason=availability(self.device,start_model=start_model)
             if not ok:raise ValueError(reason)
             options={}
-            if start_model:
+            depth=0
+            if parent is not None:
+                net=deepcopy(parent[0]).requires_grad_(True)
+                net.model[-1].dfl.requires_grad_(False)
+                options['initial']=net
+                depth=parent[1].get('depth',0)+1
+                steps=8
+                light=True
+            elif start_model:
                 # Each revision starts from the same weights with a new optimizer.
                 net=library.load('particle',start_model,make_empty(self.device,trainable=bool(positives)))
                 options['initial']=net
             loss=None
             junk_pixels=junk_fields=0
             if positives:
-                prepared=_prepare(images,marks,strokes,diameter)
+                if incremental:
+                    resized,options['bands']=self._frames.prepare(images,identities,self.device)
+                prepared=_prepare(images,marks,strokes,diameter,**({'resized':resized} if incremental else {}))
                 junk=_junk_interiors(*prepared,active)
                 junk_pixels=sum(int(np.count_nonzero(a)) for a in junk.values())
                 junk_fields=len(junk)
                 if junk:options['junk']=junk
                 if light:options['light']=True
-                net,loss=_train(*prepared,self.device,weight_path(),SEED,steps,**options)
+                if cancel is not None:options['cancel']=cancel
+                net,loss=_train(*prepared,self.device,weight_path(),SEED+depth,steps,**options)
                 del prepared,junk
             prior=dict(positives=positives,negatives=len(marks)-positives,fields=len(keys),
                        junk_pixels=junk_pixels,junk_fields=junk_fields,
                        strokes=len(strokes),recipe=RECIPE,steps=steps if positives else 0,trained=True,
-                       device=str(self.device),seed=SEED,loss=loss,model_id=state_id(net))
+                       device=str(self.device),seed=SEED+depth,loss=loss,model_id=state_id(net),depth=depth)
             if start_model:
                 prior.update(start_model=start_model,preview_only=not positives)
             ranker=None
@@ -890,13 +1052,23 @@ class YoloEngine:
                 features=self._frozen
             ranker=teach_ranking.fit(features,{i:images[i] for i in keys},marks,active,
                                       diameter,calibration=bank)
-        if cached is None or fit_ranker:
+        # Never allow the eight-step draft to become a cache hit, a parent
+        # for another edit, a saved model or a production snapshot.
+        if not transient and (cached is None or fit_ranker):
             with self._lock:
                 self._models[key]=net,prior,ranker
-                while len(self._models)>4:self._models.popitem(last=False)
+                if incremental:
+                    self._revisions[key]=revision
+                while len(self._models)>4:
+                    evicted,_=self._models.popitem(last=False)
+                    self._revisions.pop(evicted,None)
         if ranking=='yolo':
             ranker=None
-        prior=dict(prior,ranking_available=can_rank,ranking=ranker.active if ranker else '',
+        if not self._managed:
+            self.activate(prior['model_id'])
+        prior=dict(prior,mixed=mixed,incremental=bool(prior.get('depth')),
+                   provisional=transient,trained=not transient,
+                   ranking_available=can_rank,ranking=ranker.active if ranker else '',
                    ranking_id=key if ranker else None)
         ready=perf_counter()
         results=predict(net,images[field],diameter)

@@ -66,6 +66,57 @@ class FilamentYOLOTests(unittest.TestCase):
         with patch.object(yolo,'RECIPE','future'):
             self.assertNotEqual(first,yolo.training_key('source',self.labels,12))
 
+    def test_incremental_appends_are_short_and_parent_is_immutable(self):
+        base,_ = yolo.train(self.frame,self.labels,steps=2,pretrained=False)
+        before = yolo.state_id(base)
+        added = self.labels + [dict(kind='junk',points=[[5.,5.],[53.,7.]])]
+        with patch.dict(os.environ,LIVE_PICKER_INCREMENTAL='1'):
+            updated,info = yolo.train(self.frame,added,previous=(base,self.labels))
+            self.assertTrue(info['incremental'])
+            self.assertEqual(info['steps'],yolo.UPDATE_STEPS)
+            self.assertLess(info['steps'],yolo.STEPS)
+            self.assertEqual(info['initial_encoder'],yolo.state_id(base.encoder))
+            self.assertNotEqual(yolo.state_id(updated),before)
+            self.assertEqual(yolo.state_id(base),before)
+            self.assertFalse(base.training or next(base.parameters()).requires_grad)
+            for invalid in (self.labels, [], added[::-1],
+                            [dict(kind='keep',points=[[5.,27.],[62.,26.]]),added[1]]):
+                self.assertFalse(yolo.can_update(self.labels,invalid))
+        with patch.dict(os.environ,LIVE_PICKER_INCREMENTAL='0'):
+            normal,_ = yolo.train(self.frame,added,pretrained=False,steps=2)
+            replay,info = yolo.train(self.frame,added,pretrained=False,steps=2,previous=(base,self.labels))
+            self.assertFalse(info['incremental'])
+            self.assertEqual(yolo.state_id(normal),yolo.state_id(replay))
+
+    def test_mixed_inference_casts_before_summing_views_and_is_cpu_safe(self):
+        net = yolo.create('cpu').eval()
+        expected = yolo.outputs(net,self.frame,mixed=False)
+        with patch.dict(os.environ,LIVE_PICKER_MIXED_INFERENCE='1'):
+            self.assertTrue(yolo.mixed_inference('cuda:2'))
+            self.assertFalse(yolo.mixed_inference('cpu'))
+            np.testing.assert_array_equal(expected,yolo.outputs(net,self.frame))
+        # A half-precision sum over four turns would overflow.
+        with patch.object(net,'forward',side_effect=lambda x:
+                           torch.full((1,3,*x.shape[-2:]),20000.,dtype=torch.float16)):
+            raw = yolo.outputs(net,self.frame,mixed=True)
+        self.assertEqual(raw.dtype,np.float32)
+        np.testing.assert_array_equal(raw[0],20000.)
+        np.testing.assert_array_equal(raw[1:],0.)
+
+    @unittest.skipUnless(torch.cuda.is_available(),'requires CUDA')
+    def test_mixed_inference_tracks_fp32_on_cuda(self):
+        net = yolo.create('cuda').eval()
+        expected = yolo.outputs(net,self.frame,mixed=False)
+        observed = []
+        handle = net.centre.register_forward_hook(lambda module,inputs,out: observed.append(out.dtype))
+        try:
+            mixed = yolo.outputs(net,self.frame,mixed=True)
+        finally:
+            handle.remove()
+        self.assertEqual(observed,[torch.float16]*4)
+        self.assertEqual(mixed.dtype,np.float32)
+        np.testing.assert_allclose(expected,mixed,atol=.015,rtol=.01)
+
     def test_verified_encoder_matches_original_and_updates(self):
         import teach_yolo
         source = Path('weights/yolo11n-seg.pt')

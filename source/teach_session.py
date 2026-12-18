@@ -13,7 +13,7 @@ import json
 import math
 from pathlib import Path
 import secrets
-from threading import Lock
+from threading import Event, Lock
 from time import perf_counter
 
 import numpy as np
@@ -225,10 +225,16 @@ class _YoloTask:
     light: bool = False
     calibration_source: tuple | None = None
     ranking: str = 'yolo'
+    provisional: bool = False
+    cancel: Event | None = None
 
     def run(self):
         _,_,field,diameter,_ = self.key
         options = dict(strokes=self.strokes)
+        if self.cancel is not None:
+            if self.cancel.is_set():
+                raise ValueError('YOLO preview superseded. Score the current annotations again.')
+            options.update(cancel=self.cancel,provisional=self.provisional)
         if self.ranking=='combined':
             options['ranking']=self.ranking
         if self.masks:
@@ -266,6 +272,8 @@ class TeachingSession:
         self.preview_unet = None
         self.preview_template = None
         self.preview_yolo = None
+        self.proposal = None
+        self.cancel_fit = Event()
         # The last scored revision may still supply coordinates for paused
         # review. It never authorizes a production run after labels change.
         self.review_snapshot = None
@@ -569,6 +577,8 @@ class TeachingSession:
             tmp = path.with_suffix('.tmp')
             tmp.write_text(json.dumps(data,allow_nan=False,separators=(',',':')))
             tmp.replace(path)
+            self.cancel_fit.set()
+            self.cancel_fit = Event()
             self.pending_import = None
             self.preview_unet = None
             self.preview_template = None
@@ -576,11 +586,13 @@ class TeachingSession:
             if previous_species!=self.species:
                 # Do not reuse a worker or paused overlay across channel changes.
                 self.engines.pop('C',None)
-                self.review_snapshot = None
+                self.review_snapshot = self.proposal = None
             if (previous_start!=self.start_model or e['op']=='reset'
                     or (not self.start_model and not any(m['kind']=='positive' for m in self.marks))
                     or (self.review_snapshot and self.review_snapshot.diameter!=self.source.diameter)):
-                self.review_snapshot = None
+                self.review_snapshot = self.proposal = None
+            if self.proposal and self.proposal['diameter']!=self.source.diameter:
+                self.proposal = None
         except Exception:
             self.events,self.cursor,self.version = previous
             self.replay()
@@ -665,24 +677,29 @@ class TeachingSession:
             self.engines.clear()
             self.images.clear()
             self.model_input = kind
-            self.review_snapshot = None
+            self.cancel_fit.set()
+            self.cancel_fit = Event()
+            self.review_snapshot = self.proposal = None
             self.preview_unet = self.preview_template = self.preview_yolo = None
         self.active_engine = engine
         return kind,engine,field,highpass,count,ranking
 
     def score(self,req):
         """Synchronous local entry point. HTTP uses TeachingRoom.http_score."""
-        result = self.prepare_score(self.select_engine(req))
+        result = self.prepare_score(self.select_engine(req),provisional=req.get('provisional') is True)
         if isinstance(result,_YoloTask):
             return self.finish_yolo(result,result.run())
         return result
 
-    def prepare_score(self,selection):
+    def prepare_score(self,selection,*,provisional=False):
         kind,engine,field,highpass,count,ranking = selection
         start = perf_counter()
         labels = self.label_digest(engine)
         if engine=='C':
-            return self.prepare_yolo((kind,'C',field,self.source.diameter,labels),start,ranking)
+            result = self.prepare_yolo((kind,'C',field,self.source.diameter,labels),start,ranking)
+            if isinstance(result,_YoloTask) and getattr(result.worker,'two_stage',False):
+                return replace(result,provisional=provisional,cancel=self.cancel_fit)
+            return result
         if engine=='B' and count!=self.pu_count:
             # Bound GPU memory to one active PU count plus the regular B model.
             if self.pu_count is not None:
@@ -761,7 +778,7 @@ class TeachingSession:
                 from teach_joint import JointEngine
                 worker = JointEngine(self.device,deepcopy(self.species),self.source.pixel)
             else:
-                worker = teach_yolo.YoloEngine(self.device)
+                worker = teach_yolo.YoloEngine(self.device,managed=True)
             self.engines['C'] = worker
         if key in self.scores:
             picks,info = self.scores[key]
@@ -795,6 +812,19 @@ class TeachingSession:
         worker = self.engines.get('C')
         preview = self.preview_yolo
         expired = 'These suggestions expired. Refresh the YOLO preview for this image.'
+        if request.get('provisional') is True:
+            # A selection can straddle the final response. Resolve it against
+            # the exact draft list the user saw, even if the ranking changed.
+            draft=self.proposal
+            v=request.get('frozen_version',self.version)
+            if (type(request.get('version')) is not int or type(v) is not int
+                    or ('frozen_version' in request and v>=self.version)
+                    or not draft or draft['version']!=v or self.active_engine!='C'
+                    or draft['field']!=field or draft['diameter']!=self.source.diameter
+                    or draft['input']!=kind or request.get('input')!=kind
+                    or draft['model_id']!=model):
+                raise ValueError(expired)
+            return draft['picks']
         if (type(request.get('version')) is not int or self.active_engine!='C'
                 or not isinstance(model,str) or not model or request.get('input')!=kind
                 or worker is None or worker.get_model(model) is None):
@@ -879,6 +909,16 @@ class TeachingSession:
                 or self.label_digest('C')!=labels):
             raise ValueError('YOLO preview superseded. Score the current annotations again.')
         picks,info = result
+        if info.get('provisional'):
+            if not task.provisional or info.get('trained'):
+                raise ValueError('Unexpected provisional model.')
+            # Store coordinates only. The final revision, score cache and
+            # immutable training parent remain untouched.
+            self.proposal = dict(field=field,input=kind,version=self.version,diameter=diameter,
+                                 model_id=info['model_id'],picks=picks)
+            return dict(sample=self.source.name,engine='C',input=kind,version=self.version,
+                        field=field,pu_count=None,ms=(perf_counter()-task.start)*1000,
+                        info=dict(info,cached=False,diameter_A=diameter*self.source.pixel),picks=picks)
         if task.worker.get_model(info['model_id']) is None:
             raise ValueError('YOLO model expired. Score the current annotations again.')
         info = dict(info,cached=False,map_ms=(perf_counter()-task.start)*1000,
@@ -888,6 +928,8 @@ class TeachingSession:
     def yolo_result(self,key,picks,info,start,*,detector_only=False):
         from teach_yolo import DEFAULT_THRESHOLD
         kind,engine,field,diameter,labels = key
+        if hasattr(self.engines.get('C'),'activate'):
+            self.engines['C'].activate(info['model_id'])
         self.review_snapshot = _ReviewSnapshot(self.version,kind,diameter,labels,info['model_id'])
         # Undo can restore the exact labels and weights. Only fields actually
         # served on this revision can supply indices for grouped edits.
@@ -904,7 +946,7 @@ class TeachingSession:
         self.preview_yolo = dict(version=self.version,input=kind,diameter=info['diameter_A'],
             default_threshold=DEFAULT_THRESHOLD,
             ranking=info.get('ranking',''),ranking_id=info.get('ranking_id'),
-            ranking_available=info['ranking_available'],
+            ranking_available=info['ranking_available'],mixed=info.get('mixed',False),
             junk_fields=info.get('junk_fields',0),junk_pixels=info.get('junk_pixels',0),
             **{k:info[k] for k in ('model_id','positives','negatives','strokes','fields')})
         if self.start_model:
@@ -1005,7 +1047,7 @@ class TeachingRoom:
 
         def prepare():
             current()
-            return session.prepare_score(selected)
+            return session.prepare_score(selected,provisional=req.get('provisional') is True)
 
         def publish():
             current()

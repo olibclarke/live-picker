@@ -2,6 +2,7 @@
 """Train from field one only. Cache predictions atomically and retain the latest maps in memory."""
 import hashlib
 import json
+import logging
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -75,19 +76,26 @@ class Fitter:
         self.cache = self.folder/'fits'
         self.cache.mkdir(exist_ok=True)
 
-    def _training_key(self, labels, method, start_model):
-        identity = network(method).training_key(self.images[0],labels,self.width)
+    def _training_key(self, labels, method, start_model, update=None, fused=False):
+        engine = network(method)
+        identity = engine.training_key(self.images[0],labels,self.width)
+        if update is not None or fused:
+            # A short continuation and a fresh fit can have identical labels.
+            recipe = [identity,update,engine.UPDATE_STEPS,engine.UPDATE_RATE,fused]
+            identity = hashlib.sha256(json.dumps(recipe,sort_keys=True).encode()).hexdigest()
         if start_model is None:
             return identity  # Preserve existing checkpoints and benchmark presets.
         if not isinstance(start_model,str) or not re.fullmatch('[a-f0-9]{64}',start_model):
             raise ValueError('Invalid starting model ID')
         return hashlib.sha256(json.dumps([identity,start_model]).encode()).hexdigest()
 
-    def key(self, labels, method='filter', *, start_model=None):
-        if start_model is not None and method!='yolo':
-            raise ValueError('Saved starting weights require filament YOLO')
+    def key(self, labels, method='filter', *, start_model=None, update=None, mixed=False, fused=False):
+        if (start_model is not None or update is not None or mixed or fused) and method!='yolo':
+            raise ValueError('These fit options require filament YOLO')
         if method in NETWORKS:
-            identity = self._training_key(labels,method,start_model)
+            identity = self._training_key(labels,method,start_model,update,fused)
+            if mixed:
+                identity += '/mixed-fp16-v1'
             return hashlib.sha256(json.dumps([REVISION,method+'-link-v1',identity,self.images,
                                                self.step]).encode()).hexdigest()[:24]
         if method!='filter':
@@ -111,10 +119,39 @@ class Fitter:
             return None
         return reason
 
-    def fit(self, labels, *, force=False, method='filter', pretrained=None, device=None, start_model=None):
+    def _previous(self, labels, start_model, update, engine, device):
+        key,n = update['key'],update['count']
+        if not re.fullmatch('[a-f0-9]{24}',key) or type(n) is not int or not 0<n<len(labels):
+            raise ValueError('Invalid filament update parent')
+        parent = self.load(key)
+        info = parent['training']
+        prefix = labels[:n]
+        expected = self._training_key(prefix,'yolo',start_model,info.get('update'),info.get('fused',False))
+        if (parent['method']!='yolo' or parent['weights_sha256']!=update['sha256']
+                or info['training_key']!=expected or not engine.can_update(prefix,labels,provisional=True)):
+            raise ValueError('Cannot continue this filament fit. Restore its original training settings.')
+        return engine.restore(self.cache/key/'weights.npz',device=device),prefix
+
+    def _preview(self, labels, start_model, parent, visible, mixed, on_field, device):
+        """Score just the requested image from the short fit. No checkpoint or cached maps."""
+        engine = network('yolo')
+        first = self.frame(0)
+        with gpu_scheduler.slot(trim=True):
+            previous = self._previous(labels,start_model,parent,engine,device)
+            net,_ = engine.train(first,labels,device=device,previous=previous,provisional=True)
+            out = engine.outputs(net,first,mixed=mixed)
+            levels = engine.calibration(first,out)
+            frame = self.frame(visible)
+            if visible:
+                out = engine.outputs(net,frame,mixed=mixed)
+        ridge = engine.ridge(frame,out,levels)
+        on_field('provisional',visible,trace(ridge,self.step),ridge)
+
+    def fit(self, labels, *, force=False, method='filter', pretrained=None, device=None,
+            start_model=None, update=None, mixed=False, fused=False, visible=0, parent=None, on_field=None):
         if start_model is not None and pretrained is not None:
             raise ValueError('Choose a starting model or a fitted checkpoint')
-        key = self.key(labels,method=method,start_model=start_model)
+        key = self.key(labels,method=method,start_model=start_model,update=update,mixed=mixed,fused=fused)
         path = self.cache/key
         path.mkdir(exist_ok=True)
         record = path/'result.json'
@@ -122,11 +159,18 @@ class Fitter:
             raise ValueError('Pretrained weights require a filament network')
         if not force and pretrained is None and record.is_file():
             return self.load(key)
+        if parent is not None and on_field and method=='yolo':
+            try:
+                self._preview(labels,start_model,parent,visible,mixed,on_field,
+                              self.device if device is None else device)
+            except Exception:
+                # A missing old checkpoint, for example, cannot invalidate a fresh full fit.
+                logging.getLogger(__name__).warning('Skipping filament preview',exc_info=True)
         t = time.perf_counter()
         if method in NETWORKS:
             engine = network(method)
             device = self.device if device is None else device
-            training = self._training_key(labels,method,start_model)
+            training = self._training_key(labels,method,start_model,update,fused)
             if pretrained is not None:
                 source = Path(pretrained)
                 info = json.loads(source.with_suffix('.json').read_text())
@@ -134,6 +178,12 @@ class Fitter:
                     raise ValueError(f'The {method.upper()} checkpoint belongs to different training data')
                 with gpu_scheduler.slot():
                     net = engine.restore(source,device=device)
+            elif update is not None:
+                with gpu_scheduler.slot(trim=True):
+                    previous = self._previous(labels,start_model,update,engine,device)
+                    net,info = engine.train(self.frame(0),labels,device=device,previous=previous,
+                                            provisional=True)
+                info.update(training_key=training,start_model=start_model,update=update)
             elif start_model is not None:
                 if self.library is None:
                     raise ValueError('No filament model library configured')
@@ -151,34 +201,51 @@ class Fitter:
                 with gpu_scheduler.slot(trim=True):
                     net,info = engine.train(self.frame(0),labels,device=device)
                 info['training_key'] = training
+            if fused:
+                info['fused'] = True
             engine.save(path/'weights.tmp',net)
             digest = hashlib.sha256((path/'weights.tmp').read_bytes()).hexdigest()
             (path/'weights.tmp').replace(path/'weights.npz')
             extra = dict(training=info,weights_sha256=digest)
+            if mixed:
+                extra['mixed'] = True
         else:
             profile = learn(self.frame(0),labels) if labels else prior_profile()
             extra = dict(profile=profile.tolist())
         fit_time = time.perf_counter()-t
-        predictions = []
+        predictions = [None]*len(self.images)
         self.ridges.clear()
-        timings = []
-        for i in range(len(self.images)):
+        timings = [None]*len(self.images)
+        # Calibration must always use the training image. When the user is on
+        # a different field, defer tracing field 0 and reuse its network output.
+        order = list(range(len(self.images)))
+        if visible and method=='yolo':
+            with gpu_scheduler.slot():
+                first_out = engine.outputs(net,self.frame(0),mixed=mixed)
+            extra['levels'] = engine.calibration(self.frame(0),first_out)
+            order.insert(0,order.pop(visible))
+        for i in order:
             start = time.perf_counter()
             frame = self.frame(i)
             ready = time.perf_counter()
             if method in NETWORKS:
-                with gpu_scheduler.slot():
-                    out = engine.outputs(net,frame)
-                if i==0:
-                    extra['levels'] = engine.calibration(frame,out)
+                if i==0 and 'levels' in extra:
+                    out = first_out
+                else:
+                    with gpu_scheduler.slot():
+                        out = engine.outputs(net,frame,mixed=mixed)
+                    if i==0:
+                        extra['levels'] = engine.calibration(frame,out)
                 ridge = engine.ridge(frame,out,extra['levels'])
             else:
                 ridge = detect(frame, profile)
             detected = time.perf_counter()
-            predictions.append(trace(ridge, self.step))
+            predictions[i] = trace(ridge,self.step)
             traced = time.perf_counter()
             self.ridges[key,i] = ridge
-            timings.append(dict(prep=ready-start,detect=detected-ready,trace=traced-detected))
+            timings[i] = dict(prep=ready-start,detect=detected-ready,trace=traced-detected)
+            if on_field:
+                on_field('full',i,predictions[i],ridge)
         result = dict(key=key,method=method,**extra,predictions=predictions,timings=timings,
                       fit_time=fit_time,total=time.perf_counter()-t)
         tmp = path/'result.tmp'
@@ -233,7 +300,7 @@ class Fitter:
                 engine = network(result['method'])
                 with gpu_scheduler.slot():
                     net = engine.restore(self.cache/key/'weights.npz',device=self.device)
-                    out = engine.outputs(net,frame)
+                    out = engine.outputs(net,frame,mixed=result.get('mixed',False))
                 self.ridges[key,i] = engine.ridge(frame,out,result['levels'])
             else:
                 self.ridges[key,i] = detect(frame,np.asarray(result['profile']))

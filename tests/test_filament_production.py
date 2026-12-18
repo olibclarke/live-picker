@@ -3,8 +3,10 @@
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -13,6 +15,7 @@ import numpy as np
 import torch
 
 import filament_yolo
+import filament_fit
 from filament_production import setup, snapshot, load
 from filament_geometry import arc_length_A
 from filament_model import Ridge
@@ -152,6 +155,126 @@ class FilamentProductionTests(unittest.TestCase):
             checkpoint = self.s.fit.cache/key/'weights.npz'
             checkpoint.write_bytes(b'corrupt')
             self.assertRaisesRegex(ValueError,'checksum',self.s.fit.load,key)
+
+    def test_preview_is_ephemeral_and_full_fit_matches_reference(self):
+        self.open()
+        train,trace = filament_yolo.train,filament_fit.trace
+        started,finish_training,tracing,finish_tracing = (Event() for _ in range(4))
+        def quick_fit(frame,labels,**kwargs):
+            if len(labels)==2 and not kwargs.get('previous'):
+                started.set()
+                self.assertTrue(finish_training.wait(15))
+            return train(frame,labels,steps=3,pretrained=False,**kwargs)
+        def wait_for_last(*args):
+            if delayed_trace.call_count==3:  # provisional, full visible, then full training field
+                tracing.set()
+                self.assertTrue(finish_tracing.wait(15))
+            return trace(*args)
+        with (patch.dict(os.environ,LIVE_PICKER_INCREMENTAL='0',LIVE_PICKER_TWO_STAGE='1'),
+              patch.object(filament_yolo,'train',side_effect=quick_fit)):
+            self.send('label',field=0,kind='keep',points=self.line)
+            self.send('refit')
+            self.send('threshold',threshold=0.)
+            before = self.send('label',field=0,kind='junk',points=[[14,12],[100,12]])
+            journal = self.s.journal.read_bytes()
+            previous = self.s.model
+            parent = dict(key=previous['key'],sha256=previous['weights_sha256'],count=1)
+            legacy_key = self.s.fit.key(self.s.current['labels'][0],'yolo',update=parent)
+            legacy = self.s.fit.cache/legacy_key
+            legacy.mkdir()
+            # A short fit from an earlier release may already be present.
+            # Interactive updates must neither load it nor overwrite it.
+            (legacy/'result.json').write_bytes(b'untouched')
+            event = dict(version=self.s.version,action='refit',field=1)
+            with patch.object(filament_fit,'trace',side_effect=wait_for_last) as delayed_trace:
+                try:
+                    busy = self.coordinator.submit(self.s.edit,event,self.trainer,self.coordinator).result()
+                    self.assertEqual(busy['progress']['stage'],'training')
+                    self.assertTrue(started.wait(15))
+                    provisional = self.coordinator.submit(self.s.state).result()
+                    self.assertEqual(provisional['progress']['stage'],'provisional')
+                    self.assertEqual(provisional['fields'][1]['preview_kind'],'provisional')
+                    self.assertTrue(provisional['fields'][1]['predicted'])
+                    self.assertTrue(provisional['busy'] and provisional['pending'])
+                    self.assertFalse(provisional['can_save_model'])
+                    self.assertEqual(provisional['key'],before['key'])
+                    self.assertRaisesRegex(ValueError,'finish',self.freeze,self.root)
+                    self.assertRaisesRegex(ValueError,'finish',self.s.export)
+                    self.assertRaisesRegex(ValueError,'finish',self.send,'undo')
+                    finish_training.set()
+                    self.assertTrue(tracing.wait(15))
+                    partial = self.coordinator.submit(self.s.state).result()
+                    self.assertEqual(partial['progress'],dict(stage='scoring',field=1,ready=1,total=2))
+                    self.assertEqual([f['preview_kind'] for f in partial['fields']],[None,'full'])
+                    self.assertEqual(provisional['fields'][1]['preview_kind'],'provisional')
+                    self.assertEqual(journal,self.s.journal.read_bytes())
+                finally:
+                    finish_training.set()
+                    finish_tracing.set()
+                self.trainer.submit(lambda:None).result()
+                final = self.coordinator.submit(self.s.state).result()
+            self.assertIsNone(final['error'])
+            self.assertFalse(final['pending'] or final['busy'])
+            self.assertNotIn('progress',final)
+            self.assertNotIn('update',self.s.current)
+            self.assertEqual(final['version'],before['version']+1)
+            self.assertEqual(partial['fields'][1]['predicted'],final['fields'][1]['predicted'])
+            self.assertEqual([p.name for p in legacy.iterdir()],['result.json'])
+            self.assertEqual((legacy/'result.json').read_bytes(),b'untouched')
+            self.assertEqual(self.s.fit.load(previous['key']),previous)
+            self.assertRaisesRegex(ValueError,'changed',self.freeze,self.root,version=before['version'])
+            expected = self.s.fit.fit(self.s.current['trained'],method='yolo',force=True)
+            for key in ('key','weights_sha256','levels','predictions'):
+                self.assertEqual(expected[key],self.s.model[key])
+
+    def test_append_history_validates_prefix_and_snapshot_precision(self):
+        self.open()
+        train = filament_yolo.train
+        def quick_fit(frame,labels,**kwargs):
+            return train(frame,labels,steps=3,pretrained=False,**kwargs)
+        with (patch.dict(os.environ,LIVE_PICKER_INCREMENTAL='1',LIVE_PICKER_TWO_STAGE='0'),
+              patch.object(filament_yolo,'availability',return_value=(True,'')),
+              patch.object(self.s.fit,'_preview',wraps=self.s.fit._preview) as preview,
+              patch.object(filament_yolo,'train',side_effect=quick_fit)):
+            self.send('label',field=0,kind='keep',points=self.line)
+            first = self.send('refit')
+            self.assertFalse(self.s.model['training']['incremental'])
+            for index,kind in enumerate(('junk','keep')):
+                state = self.send('label',field=0,kind=kind,points=[[15,12+50*index],[102,16+50*index]])
+                self.assertIsNone(state['yolo_fit_issue'])
+                state = self.send('refit')
+                self.assertFalse(self.s.model['training']['incremental'])
+                preview.assert_not_called()
+                self.assertNotIn('update',self.s.current)
+                self.assertFalse(state['pending'])
+                self.assertRaisesRegex(ValueError,'pending',self.send,'refit')
+            update = dict(key=first['key'],count=1,sha256=self.s.fit.load(first['key'])['weights_sha256'])
+            labels = self.s.current['trained']
+            self.assertEqual(self.s.fit.key(labels,'yolo'),state['key'])
+            self.assertNotEqual(self.s.fit.key(labels,'yolo',update=update,mixed=True),state['key'])
+            self.assertNotEqual(self.s.fit.key(labels,'yolo',update=update,fused=True),state['key'])
+            for wrong, parent in ((labels[::-1],update),(labels,dict(update,sha256='0'*64))):
+                with self.assertRaisesRegex(ValueError,'continue'):
+                    self.s.fit.fit(wrong,method='yolo',update=parent,force=True)
+            # Editing a previously taught trace must drop the old gradient history.
+            self.send('label',field=0,id=labels[0]['id'],kind='keep',points=[[18,40],[80,41]])
+            self.send('refit')
+            self.assertNotIn('update',self.s.current)
+            self.assertFalse(self.s.model['training']['incremental'])
+            self.send('undo')
+            self.assertEqual(self.send('undo')['key'],state['key'])
+        with patch.dict(os.environ,LIVE_PICKER_INCREMENTAL='0',LIVE_PICKER_MIXED_INFERENCE='1'):
+            reopened = self.open()
+            self.assertNotEqual(first['key'],reopened['key'])
+            self.assertEqual(reopened['fields'],state['fields'])
+            self.assertFalse(reopened['pending'])
+            meta = self.freeze(self.root)
+            self.assertFalse(meta['mixed'])
+            self.assertRaisesRegex(ValueError,'settings',load,self.root,dict(meta,mixed=True))
+            predict = load(self.root,meta)
+            with patch.object(filament_yolo,'outputs',wraps=filament_yolo.outputs) as outputs:
+                self.assertEqual(predict(np.load(self.s.folder/'1.npy')),state['fields'][1]['predicted'])
+                self.assertFalse(outputs.call_args.kwargs['mixed'])
 
     def test_frozen_join_replays_and_keys_rejections_by_uid_and_pixels(self):
         self.open()

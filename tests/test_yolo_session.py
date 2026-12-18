@@ -37,7 +37,7 @@ class SessionTests(unittest.TestCase):
         self.calls = []
         self.nets = {}
         self.module = SimpleNamespace(availability=Mock(return_value=(True,'')),DEFAULT_THRESHOLD=.43,
-            YoloEngine=Mock(side_effect=lambda device:SimpleNamespace(
+            YoloEngine=Mock(side_effect=lambda device, *, managed:SimpleNamespace(
                 get_model=self.nets.get,score=self.predict)))
         stub=patch.dict(sys.modules,{'teach_yolo':self.module})
         stub.start()
@@ -153,6 +153,50 @@ class SessionTests(unittest.TestCase):
         self.session.score(self.request(input='denoised'))
         self.assertEqual(self.calls[-1][3],14.)
 
+    def test_provisional_review_cannot_be_saved_or_exported(self):
+        drafts=[dict(x=75.,y=21.,score=.8),dict(x=18.,y=20.,score=.7)]
+        def run(images,marks,field,diameter,*,cancel,provisional,**kw):
+            if not provisional:
+                return self.predict(images,marks,field,diameter,**kw)
+            return drafts,dict(provisional=True,trained=False,model_id='draft',positives=2)
+        self.session.engines['C']=SimpleNamespace(score=run,get_model=self.nets.get,two_stage=True)
+        self.session.score(self.request())
+        self.edit('add',field=1,x=60.,y=60.,kind='positive')
+        req=self.request(field=0,provisional=True)
+        response=self.room.http_score(req,self.pool,self.trainer)
+        self.assertTrue(response['info']['provisional'])
+        self.assertIsNone(self.session.preview_yolo)
+        self.assertFalse(self.session.state()['can_save_model'])
+        with self.assertRaisesRegex(ValueError,'preview the current'):
+            self.edit('save_model',model_id='draft',input='raw')
+        from yolo_production import reviewed_model
+        with self.assertRaisesRegex(ValueError,'Review the current'):
+            reviewed_model(self.session,version=self.session.version,input_kind='raw',model_id='draft')
+        self.room.http_score(dict(req,provisional=False),self.pool,self.trainer)
+        self.assertEqual(self.session.preview_yolo['model_id'],'model2')
+        args=dict(field=0,model_id='draft',input='raw',indices=[0,1])
+        with self.assertRaisesRegex(ValueError,'expired'):
+            self.edit('accept',**args)
+        self.edit('accept',provisional=True,**args)
+        self.assertEqual([m['x'] for m in self.session.marks[-2:]],[75.,18.])
+
+    def test_new_edit_cancels_inflight_fit(self):
+        seen=[]
+        def run(images,marks,field,diameter,*,cancel,provisional,**kw):
+            seen.append(cancel)
+            return self.predict(images,marks,field,diameter,**kw)
+        self.session.engines['C']=SimpleNamespace(score=run,get_model=self.nets.get,two_stage=True)
+        self.release.clear()
+        job=self.http.submit(self.room.http_score,self.request(),self.pool,self.trainer)
+        self.assertTrue(self.entered.wait(5))
+        self.assertFalse(seen[0].is_set())
+        self.pool.submit(self.edit,'add',field=1,x=60.,y=60.,kind='positive').result(5)
+        self.assertTrue(seen[0].is_set())
+        self.release.set()
+        with self.assertRaisesRegex(ValueError,'superseded'):
+            job.result(5)
+        self.assertIsNone(self.session.preview_yolo)
+
     def test_no_mask_source(self):
         self.session.source.mask=None
         self.session.score(self.request())
@@ -169,7 +213,7 @@ class SessionTests(unittest.TestCase):
             result,info=self.predict(*args,strokes=strokes)
             return result,dict(info,junk_fields=len(masks),
                                junk_pixels=sum(int(a.sum()) for a in masks.values()))
-        self.module.YoloEngine.side_effect=lambda device:SimpleNamespace(
+        self.module.YoloEngine.side_effect=lambda device, *, managed:SimpleNamespace(
             get_model=self.nets.get,score=predict)
         self.edit('region',field=1,x0=4,y0=3,x1=56,y1=50)
         self.edit('finish',index=0)
@@ -200,7 +244,7 @@ class SessionTests(unittest.TestCase):
         def record(*args,**kwargs):
             threads.append(get_ident())
             return self.predict(*args,**kwargs)
-        self.module.YoloEngine.side_effect=lambda device:SimpleNamespace(
+        self.module.YoloEngine.side_effect=lambda device, *, managed:SimpleNamespace(
             get_model=self.nets.get,score=record)
         for i in (2,3):
             self.room.http_score(self.request(field=i),self.pool,self.trainer)
