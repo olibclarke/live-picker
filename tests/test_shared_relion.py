@@ -45,7 +45,13 @@ class SharedRelionTests(unittest.TestCase):
             headers.update({'Content-Type':FORM,'Origin':origin})
             body = urlencode(form)
         with closing(server_workers.Backend(self.opts['socket_path'], 60)) as conn:
-            conn.request('POST' if form else 'GET', path, body, headers)
+            try:
+                conn.request('POST' if form else 'GET', path, body, headers)
+            except BrokenPipeError:
+                # A forbidden origin can be rejected before the body is sent.
+                # Still require the exact 403 response below.
+                if status != 403 or origin == SITE:
+                    raise
             with conn.getresponse() as reply:
                 data = reply.read()
                 self.assertEqual(reply.status,status, data[:100])
