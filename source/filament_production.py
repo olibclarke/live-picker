@@ -5,6 +5,7 @@ Only field zero supplies training traces. Predict returns smoothed model paths,
 without manual overrides, in binned (x,y) pixel indices. A batch writer must
 use the recorded input plane and account for the native detector's bin offset.
 """
+from copy import deepcopy
 from hashlib import sha256
 import io
 import json
@@ -20,6 +21,7 @@ from scipy.ndimage import gaussian_filter
 from cs_bridge import positive, uid
 import filament_cnn as cnn
 import filament_join
+import filament_native
 import gpu_scheduler
 from filament_fit import REVISION, NETWORKS, network
 from filament_model import Frame, detect, trace
@@ -141,6 +143,34 @@ def snapshot(session, folder, *, version, model_id):
         meta['sha256'] = sha256(tmp.read()).hexdigest()
         os.link(tmp.name, Path(folder)/'model.npz')
     return meta
+
+
+def training_picks(session, model, manifest):
+    """Freeze the accepted centres from this fit, on the original sample grid.
+
+    Only field zero trains the model. Its labels already contain the ordered
+    segment centres, including any manual corrections. Do not resample them
+    or apply prediction cutoffs, joining or held-out review decisions.
+    """
+    session.check(model)
+    if (session.pending or model['identity'] != session.identity
+            or model['model_id'] != session.model['key']):
+        raise ValueError('Fit the latest field 1 traces before exporting training picks')
+    traces = [dict(t, score=1.) for t in session.current['trained'] if t['kind']=='keep']
+    if not traces:
+        return None
+    field = session.config['fields'][0]
+    items = [row for row in manifest['images'] if row['uid']==field['uid']]
+    if (len(items)!=1 or model['training_uid']!=field['uid'] or len(traces)!=model['trained_count']
+            or not math.isclose(items[0]['psize_A'],session.fit.psize,rel_tol=1e-6)):
+        raise ValueError('Filament training sample differs from the frozen model')
+    plane = np.load(session.folder/'0.npy', allow_pickle=False)
+    if sha256(plane.tobytes()).hexdigest()!=field['sha256']:
+        raise ValueError('Filament training image changed after review')
+    event = filament_native.encode(items[0], traces, plane, factor=manifest['bin'],
+                                   diameter=model['diameter'], spacing=model['spacing'])
+    filament_native.event_columns(event, set())
+    return dict(manifest=deepcopy(manifest), events=[event])
 
 
 def load(folder, meta, device='cpu', *, keep_curve=False, mixed=None):

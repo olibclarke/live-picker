@@ -826,7 +826,8 @@ function runCard(r,locked) {
   set(q('.inspect'),inspectLabel+'…');
   q('.inspect').hidden = !complete || !r.can_inspect || Boolean(r.inspect_job || r.inspect_url);
   q('.inspect').disabled = locked || !state.connected;
-  show(q('.published'),native ? 'RELION · '+native.coordinates : r.published && 'Published · '+r.published);
+  show(q('.published'),native ? 'RELION · '+native.coordinates : r.published && 'Published · '+r.published+
+    (r.training_picks?' · training_picks ('+count(r.training_picks)+')':''));
   show(q('.inspect-warning'),r.relion_advice || r.inspect_warning);
   show(q('.failure'),r.error || (r.relion_error && 'RELION job unconfirmed. '+r.relion_error));
   return el;
@@ -2163,7 +2164,7 @@ function launchDialog(mode,threshold,species) {
   put('launch-input',inputName(input));
   put('launch-summary',f ? filamentSummary(f) : modelSummary(u));
   $('launch-summary').title=f?.model_id || u?.model_id || '';
-  if (f) put('launch-info','Width '+s.diameter_A+' Å · Spacing '+s.spacing_A+' Å. Adjust cutoff, joining and minimum length in Trace & train. Predictions only.');
+  if (f) put('launch-info','Width '+s.diameter_A+' Å · Spacing '+s.spacing_A+' Å. Adjust cutoff, joining and minimum length in Trace & train.');
   launchOptions();
   $('launch-dialog').showModal();
 }
@@ -2197,7 +2198,10 @@ $('launch-form').onsubmit = async e => {
     'YOLO · '+runModelSummary(u)+'\n'+(payload.score_gap_power?powerGapMapping:nccMapping('yolo',payload.ranking==='combined'));
   confirmJob(payload,'Start '+payload.name+' in CryoSPARC?',detail+'\n'+s.name+' · '+model+
     (devices.length?'\n'+devices.map(input=>input.parentElement.textContent).join(', '):'')+
-    '\nThis creates an external job to report progress and save '+(f?'filament segments':'picks')+'. A matching run resumes from saved progress.',
+    '\nThe External job saves predictions in particles.'+
+    (u?.preview_only?'':' The separate training_picks output saves '+(f?'accepted training segments':
+      u.species?.length?'labelled centres for this species':'labelled centres')+' on the original micrographs.')+
+    ' A matching run resumes from saved progress.',
     'Create external job and start');
 };
 
@@ -2219,6 +2223,7 @@ function publish(r) {
     filament && filamentName(r)+' · '+filamentSummary(r),
     isTeach(r?.encoder) && 'Frozen '+teachName(r.encoder)+' · '+inputName(r.input)+' · '+modelSummary(r)+' · Cutoff '+score(r.threshold)].filter(Boolean).join(' · '));
   put('publish-message',r ? 'Publish '+count(r.picks)+(filament?' segments':' picks')+' across '+count(r.done)+' micrographs from '+r.job+'.'+
+    (r.training_picks?' Also save '+count(r.training_picks)+' labelled centres in training_picks.':'')+
     (filament?' '+filamentScores(r)+'.':r.score_gap_power?' '+powerGapMapping:'') :
     'Publish '+count(snapshot.reviewed)+' approved picks. This includes manual additions, moves and keeps. Unreviewed, overlap and junk marks are excluded.');
   $('publish-dialog').showModal();

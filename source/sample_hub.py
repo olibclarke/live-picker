@@ -64,6 +64,42 @@ def is_relion(sample):
     return sample is not None and sample.manifest.get('bridge')=='relion'
 
 
+def freeze_training(stage, cfg, record, labels):
+    """Keep only the original exposure metadata needed to reuse these labels."""
+    if not labels:
+        return
+    original = labels['manifest']
+    manifest = {k:original[k] for k in ('version','project','job','group','bin')}
+    if 'events' in labels:
+        used = {event['uid'] for event in labels['events']}
+        count = sum(len(event['xy']) for event in labels['events'])
+        if original.get('sources',{}).get('denoised'):
+            manifest['sources'] = {'denoised':original['sources']['denoised']}
+    else:
+        used = {original['images'][i]['uid'] for i in labels['rows']}
+        count = len(labels['rows'])
+    keys = ('uid','file','idx','native_shape','native_psize_A','shape','psize_A')
+    manifest['images'] = [{k:item[k] for k in keys} for item in original['images'] if item['uid'] in used]
+    cs.validate_manifest(manifest,cfg['project'])
+    if 'rows' in labels:
+        index = {item['uid']:i for i,item in enumerate(manifest['images'])}
+        labels['rows'] = [index[original['images'][i]['uid']] for i in labels['rows']]
+    path = stage/'training.json'
+    write_json(path,dict(labels,manifest=manifest))
+    cfg['training_sha256'] = checksum(path)
+    record['training_picks'] = count
+
+
+def frozen_training(folder, cfg):
+    # Older runs and unmodified saved models have no sample-specific labels.
+    if 'training_sha256' not in cfg:
+        return None
+    data = (folder/'training.json').read_bytes()
+    if sha256(data).hexdigest()!=cfg['training_sha256']:
+        raise ValueError('Saved training picks changed since this run was created.')
+    return json.loads(data)
+
+
 def run_title(sample, folder, cfg):
     """Identify each export by its frozen species even after a sample is edited."""
     pieces = ['Live picker',sample.real.name]
@@ -513,7 +549,8 @@ class Hub:
                                  'positives','negatives','strokes','stroke_templates','angles','highpass')})
             elif req.get('encoder')=='yolo':
                 import yolo_production
-                model = yolo_production.snapshot(self.teaching_session(s),stage,version=req['version'],
+                session = self.teaching_session(s)
+                model = yolo_production.snapshot(session,stage,version=req['version'],
                                                 input_kind=req['input'],model_id=req['model_id'],
                                                 ranking=req.get('ranking','yolo'),species=req.get('species'))
                 if 'species_id' in model:
@@ -553,6 +590,10 @@ class Hub:
                 create=req.get('create_relion') is True
                 cfg.update(bridge='relion',connected=False,create_relion=create)
                 record.update(bridge='relion',create_relion=create)
+            elif filament:
+                freeze_training(stage,cfg,record,filament_production.training_picks(s.session,model,s.manifest))
+            elif req.get('encoder')=='yolo':
+                freeze_training(stage,cfg,record,yolo_production.training_picks(session,model,s.manifest))
             if filament:
                 cfg.update(encoder='filament',filament=model,**axes)
             elif teach:
@@ -582,6 +623,7 @@ class Hub:
                 raise ValueError('Model or sample changed since this run was created')
             if gap_power is not record.get('score_gap_power',False):
                 raise ValueError('Local Power settings changed since this run was created.')
+            training = frozen_training(folder,cfg)
             kind = 'denoised' if cfg['denoised'] else 'raw'
             if encoder=='filament':
                 model = cfg['filament']
@@ -683,7 +725,7 @@ class Hub:
                 raise Paused('Paused before inference')
             context = (cs.live_run(cfg['project'],workspace,manifest,instance_info=self.info,
                        scored=cfg.get('scored',False),overlap=scorer is not None,weighted=cfg.get('weighted',False),
-                       filament=encoder=='filament',filament_axes=axes,score_gap_power=gap_power,
+                       filament=encoder=='filament',filament_axes=axes,score_gap_power=gap_power,training=training,
                        title=f"{run_title(s,folder,cfg)} · {cfg['job']}")
                        if workspace else nullcontext())
             with context as run:
@@ -813,7 +855,7 @@ class Hub:
                 label += f". Positive-unlabeled training with {model['expected_count']} expected particles per image"
         return (f"Frozen revision {cfg['version']}, {label}. Input {kind}, score ≥ {cfg['threshold']:.2f}, "
                 f"diameter {cfg['diameter']:g} Å, {cfg['psize']:g} Å/px. Model SHA-256 {cfg['weights']}. "
-                "Model predictions only. Manual additions and exclusions are not copied.")
+                "The particles output contains model predictions only.")
 
     def approved(self,req):
         if not self.connected or req.get('confirm') is not True:
@@ -960,7 +1002,8 @@ class Hub:
                 axes = axis_config(cfg)
             if cfg.get('score_gap_power',False) is not r.get('score_gap_power',False):
                 raise ValueError('Saved Local Power settings changed.')
-            details.update(log=self.model_log(cfg),weighted=cfg.get('weighted',False),filament=cfg.get('encoder')=='filament',
+            details.update(log=self.model_log(cfg),training=frozen_training(folder,cfg),
+                           weighted=cfg.get('weighted',False),filament=cfg.get('encoder')=='filament',
                            score_gap_power=cfg.get('score_gap_power',False),
                            created=lambda job,eligible:self.update(folder,workspace=workspace,
                                cs_job=job,has_exposures=eligible))

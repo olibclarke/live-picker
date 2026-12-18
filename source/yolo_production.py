@@ -193,6 +193,38 @@ def snapshot(session, folder, *, version, input_kind, model_id, ranking='yolo', 
     return meta
 
 
+def training_picks(session, model, manifest):
+    """Positive centres from the reviewed fit, independent of the inference target."""
+    if (session.version != model['version'] or session.source.identity != model['identity']
+            or session.label_digest('C') != model['labels_sha256']):
+        raise ValueError('Training labels changed since the reviewed YOLO fit.')
+    species = model.get('species_id')
+    expected = model['positives'] if species is None else model['species_counts'][species]
+    lookup = {image['uid']: i for i, image in enumerate(manifest['images'])}
+    factor = manifest['bin']
+    rows, xy = [], []
+    for mark in session.marks:
+        if mark['kind'] != 'positive' or (species is not None and mark.get('species', 0) != species):
+            continue
+        field = session.field(mark['field'], training=True)
+        index = lookup.get(field['uid'])
+        if index is None:
+            raise ValueError('Training micrograph missing from the original sample.')
+        image = manifest['images'][index]
+        x, y = mark['x'], mark['y']
+        if (image['shape'] != [field['height'], field['width']]
+                or not 0 <= x < field['width'] or not 0 <= y < field['height']):
+            raise ValueError('Training centre does not match the original micrograph grid.')
+        # Invert teach_import._centre on the full detector, including partial
+        # bins. Clicks in the outer half pixel belong to the first pixel.
+        h, w = image['native_shape']
+        xy.append([max(0., x*factor-.5)/w, max(0., y*factor-.5)/h])
+        rows.append(index)
+    if len(rows) != expected:
+        raise ValueError('Training centre count differs from the reviewed YOLO fit.')
+    return dict(manifest=manifest, rows=rows, xy=xy) if rows else None
+
+
 def _restore(archive, keys, device, model_id, prefix='', *, species=None):
     import teach_yolo
     from model_library import restore_optional_projection

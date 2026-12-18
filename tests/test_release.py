@@ -18,6 +18,13 @@ import build_release as build
 class Release(unittest.TestCase):
     def test_documentation_links_are_in_the_release(self):
         files = build.source_files()
+        self.assertNotIn(b"docs/demos/", files["README.md"])
+        self.assertIn(b"docs/screenshots/ryr1.webp", files["README.md"])
+        self.assertIn(b"docs/screenshots/filaments.webp", files["README.md"])
+        for demo in re.findall(r'<img src="(docs/demos/[^"]+)"', (build.ROOT/"README.md").read_text()):
+            data = (build.ROOT/demo).read_bytes()
+            self.assertEqual(data[8:12], b"WEBP")
+            self.assertIn(b"ANIM", data[:64])
         for name, content in files.items():
             if not name.endswith(".md"):
                 continue

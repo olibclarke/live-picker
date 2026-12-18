@@ -2,6 +2,9 @@
 """Distribution checks using fake accounts only, with no network access."""
 import argparse
 from collections import namedtuple
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+import warnings
 import io
 import json
 import os
@@ -30,7 +33,7 @@ class LoginTests(unittest.TestCase):
         self.sdk = Mock()
         self.sdk.base_url = self.one.url
         self.sdk.api.config.get_version.return_value = "v5.1.3"
-        self.sdk.test_connection.return_value = True
+        self.sdk.api.health.return_value = "OK"
         self.tools = Mock()
         self.tools.CryoSPARC.return_value = self.sdk
         self.auth = Mock()
@@ -40,6 +43,46 @@ class LoginTests(unittest.TestCase):
                                                  "cryosparc.tools": self.tools, "cryosparc.auth": self.auth}))
         self.enterContext(patch.dict(os.environ, HOME=str(self.home)))
         self.enterContext(patch("builtins.print"))
+
+    def test_concurrent_project_list_and_source_check_preserve_output(self):
+        # Force A to finish inside B's connection check, the order that used
+        # to leave stdout pointing at A's closed file on the next sample load.
+        first, second, release = Event(), Event(), Event()
+        def check():
+            if not first.is_set():
+                first.set()
+                if not second.wait(5):
+                    raise TimeoutError()
+            else:
+                second.set()
+                if not release.wait(5):
+                    raise TimeoutError()
+            return "OK"
+
+        self.sdk.find_projects.return_value = []
+        self.sdk.api.health.side_effect = check
+        self.sdk.test_connection.side_effect = lambda: check() == "OK"
+        opts = SimpleNamespace(project="P1", instance_info=self.one)
+        filters = warnings.filters
+        with patch("sys.stdout", io.StringIO()) as out, ThreadPoolExecutor(2) as pool:
+            listing = pool.submit(cs_bridge.list_projects, instance_info=self.one)
+            try:
+                self.assertTrue(first.wait(5))
+                source = pool.submit(cs_bridge.connect, opts)
+                self.assertEqual(listing.result(timeout=10), [])
+            finally:
+                release.set()
+            self.assertIs(source.result(timeout=10), self.sdk.find_project.return_value)
+            self.assertIs(sys.stdout, out)
+            self.assertIs(warnings.filters, filters)
+            self.assertIs(cs_bridge.connect(opts), self.sdk.find_project.return_value)
+            self.sdk.test_connection.assert_not_called()
+
+    def test_unhealthy_api_stops_before_project_lookup(self):
+        self.sdk.api.health.return_value = "unavailable"
+        with self.assertRaisesRegex(RuntimeError, "connection failed"):
+            cs_bridge.connect(SimpleNamespace(project="P1", instance_info=self.one))
+        self.sdk.find_project.assert_not_called()
 
     def test_reuse_pins_user_and_server_for_subsequent_project_calls(self):
         account = auth.select_account()

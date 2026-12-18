@@ -250,6 +250,10 @@ class ConnectedTests(unittest.TestCase):
         self.project.create_external_job.return_value = result
         result.run.return_value = nullcontext()
         def alloc(name,n):
+            if name=="training_picks":
+                rows = allocate("particles",n)
+                rows["uid"] += np.uint64(2**63)
+                return rows
             rows = allocate(name,n)
             for k in ["ncc_score","power"]:
                 rows["pick_stats/"+k] = np.empty(n,np.float32)
@@ -258,12 +262,32 @@ class ConnectedTests(unittest.TestCase):
         def save(name,rows):
             # Simulate native passthrough. Verification still reloads by UID.
             self.saved[name] = self.paired if name=="micrographs" else rows
+            slots = {k.split("/")[0] for k in self.saved[name] if "/" in k}
             result.outputs[name] = SimpleNamespace(num_items=len(rows["uid"]),
-                results=[SimpleNamespace(name="pick_stats")])
+                results=[SimpleNamespace(name=k) for k in slots])
         result.alloc_output.side_effect = alloc
         result.save_output.side_effect = save
         result.load_output.side_effect = lambda name,slots:self.saved[name]
         return result
+
+    def check_training_pick(self, output, x_frac, y_frac, diameter):
+        """One positive on field 0, linked to the native stack and independent of inference."""
+        output.add_output.assert_any_call(type="particle",name="training_picks",slots=["location"])
+        output.load_output.assert_any_call("training_picks",slots=["location"])
+        rows = self.saved["training_picks"]
+        self.assertEqual(len(rows["uid"]),1)
+        self.assertFalse(np.intersect1d(rows["uid"],self.saved["particles"]["uid"]).size)
+        self.assertTrue(all(k=="uid" or k.startswith("location/") for k in rows))
+        self.assertGreater(int(self.raw["uid"][0]),2**53)
+        self.assertEqual(int(rows["location/micrograph_uid"][0]),int(self.raw["uid"][0]))
+        self.assertEqual(rows["location/micrograph_path"][0],"J2/stack.mrcs")
+        self.assertEqual(rows["location/micrograph_idx"][0],1)
+        self.assertEqual(rows["location/exp_group_id"][0],14)
+        self.assertEqual(rows["location/micrograph_psize_A"][0],1.25)
+        np.testing.assert_array_equal(rows["location/micrograph_shape"][0],self.raw[cs.RAW+"/shape"][0])
+        self.assertEqual(rows["location/center_x_frac"][0],np.float32(x_frac))
+        self.assertEqual(rows["location/center_y_frac"][0],np.float32(y_frac))
+        self.assertEqual(rows["location/diameter_A"][0],diameter)
 
     def check_publish(self,private):
         output = self.output()
@@ -288,6 +312,11 @@ class ConnectedTests(unittest.TestCase):
                                       np.float32([p["score"] for p in peaks]))
         np.testing.assert_array_equal(data["pick_stats/power"],
             cs.density_power(data,45.,data["pick_stats/ncc_score"]))
+        self.check_inspect(result,private)
+
+    def check_inspect(self, result, private):
+        data = self.saved["particles"]
+        self.assertEqual(result["picks"],len(data["uid"]))
         inspector = Mock(uid="J101",status="waiting")
         inspector.inputs = {k:SimpleNamespace(connections=[SimpleNamespace(job_uid="J100",output=k)])
                             for k in ("particles","micrographs")}
@@ -303,14 +332,16 @@ class ConnectedTests(unittest.TestCase):
         review = self.wait()
         self.assertTrue(review["inspect_url"].endswith("#job(P1-J101)"))
         self.assertEqual(self.project.create_job.call_args.kwargs["connections"],
-                         {key:("J100",key) for key in self.saved})
+                         {key:("J100",key) for key in ("particles","micrographs")})
         inspector.queue.assert_called_once()
         if result["encoder"] != "yolo":
             inspector.interact.assert_not_called()
         elif private:
             self.assertIn("Could not verify",review["inspect_warning"])
         else:
-            self.assertNotIn("inspect_warning",review)
+            # The detector below gives one isolated pick per field. Inspect's
+            # strict lower bound can still hide both after rounding the slider.
+            self.assertIn("may hide 2 of 2 picks",review["inspect_warning"])
             inspector.interact.assert_any_call("set_thresholds",
                 dict(ncc_score_thresh=0.,lpower_thresh_min=-1.,lpower_thresh_max=105.),timeout=60)
 
@@ -319,6 +350,56 @@ class ConnectedTests(unittest.TestCase):
 
     def test_private_run_then_publish_and_inspect(self):
         self.check_publish(True)
+
+    def check_yolo_training(self,private):
+        import teach_yolo
+
+        class Detector(torch.nn.Module):
+            def __init__(self,device):
+                super().__init__()
+                self.box = torch.nn.Parameter(torch.tensor([35.,60.,64.,64.,.85],device=device))
+
+            def forward(self,images):
+                return (self.box[None,:,None].expand(len(images),-1,-1),)
+
+        self.enterContext(patch.object(teach_yolo,"availability",return_value=(True,"")))
+        self.enterContext(patch.object(teach_yolo,"make_empty",side_effect=Detector))
+        self.enterContext(patch.object(teach_yolo,"_train",return_value=(Detector("cpu").eval().requires_grad_(False),.1)))
+        # Review bins by two, discarding a partial row and column. Native fractions
+        # must still use the entire 385 x 321 detector and the pixel centre offset.
+        self.raw[cs.RAW+"/shape"][:] = [321,385]
+        self.paired[cs.DENOISED+"/shape"] = [[160,192]]*2
+        self.hub.install(dict(self.options,diameter_A=190.))
+        self.assertEqual(self.hub.sample.manifest["bin"],2)
+        session = self.room.get("new")
+        def label(kind,x,y,**extra):
+            session.edit(dict(sample="new",version=session.version,field=0,op="add",
+                              kind=kind,x=x,y=y,**extra))
+        label("positive",75.125,42.25)
+        label("negative",114.,48.)
+        model = session.score(dict(sample="new",version=session.version,engine="C",input="denoised",field=1))
+        request = dict(action="launch",name="run",sample="new",encoder="yolo",input="denoised",
+                       threshold=.8,model_id=model["info"]["model_id"],version=session.version)
+        output = self.output()
+        if private:
+            self.hub.handle(request)
+            self.assertFalse(self.wait()["published"])
+            self.project.create_external_job.assert_not_called()
+            label("positive",32.,98.,index=0)
+            self.hub.open("new")
+            request = dict(action="publish",name="run",sample="new")
+        self.hub.handle(dict(request,workspace="W4",confirm=True))
+        result = self.wait()
+        self.assertEqual(result["picks"],2)
+        self.assertEqual(result["training_picks"],1)
+        self.check_training_pick(output,(75.125*2-.5)/385,(42.25*2-.5)/321,190.)
+        self.check_inspect(result,private)
+
+    def test_yolo_training_picks_and_inspect(self):
+        self.check_yolo_training(False)
+
+    def test_yolo_training_picks_survive_edits_and_reopen_before_publish(self):
+        self.check_yolo_training(True)
 
     def test_neighbour_weight_excludes_self(self):
         locations = {"location/micrograph_uid":[1,1],"location/micrograph_shape":[[100,400]]*2,

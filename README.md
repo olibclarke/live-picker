@@ -4,9 +4,18 @@ Pick single particles and trace curved filaments in cryo-EM micrographs. Mark a 
 
 Live Picker fine-tunes YOLO11n on the workstation. It supports single-species picking, [joint detection of 2–8 species](GUIDE.md#multispecies-yolo) and [filament tracing](GUIDE.md#filaments).
 
-[![RyR1 particles outlined in cyan on a denoised micrograph, with the selected particle in gold and similar views in the gallery](docs/screenshots/ryr1.webp)](docs/screenshots/ryr1.webp)
+**Start with one RyR1 particle.** Click its centre, then use **Find similar** on a suggestion. Shift-click matching views and accept them together. On a held-out micrograph, lower **Cutoff** to see more candidates.
 
-**RyR1 on a held-out micrograph.** The model trained on 38 labelled centres. Select a particle and choose **Find similar** to rank suggestions by rotational cross-correlation.
+<!-- recording -->
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/ryr1.webp">
+  <img src="docs/demos/ryr1-picking.webp" alt="RyR1 picking in Live Picker, with labelled centres in green and suggested particles in cyan">
+</picture>
+
+The recording uses real denoised micrographs. Training waits are shortened.
+<!-- /recording -->
+
+[View a held-out RyR1 micrograph after 38 labelled centres](docs/screenshots/ryr1.webp).
 
 ## Start the picker
 
@@ -27,11 +36,20 @@ Keep the terminal open and visit [the local picker](http://127.0.0.1:8769/). Rep
 
 1. Choose **New sample**, select a project and source job, then enter the diameter or filament width in Å.
 2. Preview the micrographs. Reserve some for testing. Label centres or trace a filament, then check suggestions on the test images.
-3. Run the full job. To split it across cards, open [GPU selection](GUIDE.md#multiple-gpus). Review picks in **Inspect Particle Picks** in CryoSPARC or **ManualPick** in RELION before extraction.
+3. Run the full job. To split it across cards, open [GPU selection](GUIDE.md#multiple-gpus). Review predictions in **Inspect Particle Picks** in CryoSPARC or **ManualPick** in RELION before extraction. CryoSPARC also saves [training picks separately](GUIDE.md#reuse-training-picks-in-cryosparc).
 
 [User guide](GUIDE.md) · [Local files](GUIDE.md#local-micrographs) · [Security](SECURITY.md) · [Build and test](CONTRIBUTING.md)
 
 ## Mixed samples and filaments
+
+**Trace a curved filament.** Click both ends, drag the diamond onto the curve and press Enter to save. Turn on **Segments** to check where extraction centres will fall.
+
+<!-- recording -->
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/filaments.webp">
+  <img src="docs/demos/trace-filament.webp" alt="A curved filament traced on a raw micrograph with segment centres spaced along the backbone">
+</picture>
+<!-- /recording -->
 
 | Hemoglobin dimers and tetramer candidates | Curved filaments |
 | --- | --- |

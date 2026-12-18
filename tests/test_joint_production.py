@@ -103,8 +103,9 @@ class JointProductionTests(unittest.TestCase):
             self.cs.project.create_external_job.assert_not_called()
 
     def test_immediate_and_deferred_publication(self):
+        self.edit('add', kind='negative', species=0, x=25., y=97.)
         self.preview()
-        # Two runs from one preview. The second publishes after an unrelated edit.
+        # The second run must keep its original centre and diameter after edits.
         for k, threshold in enumerate((.8, .2)):
             name = f'run{k}'
             row = self.definitions[k]
@@ -114,6 +115,7 @@ class JointProductionTests(unittest.TestCase):
             if k:
                 self.hub.handle(req)
                 self.assertIsNone(self.cs.wait()['published'])
+                self.edit('add', kind='positive', species=1, index=1, x=90., y=90.)
                 self.edit('diameter', species=1, diameter_A=60.)
                 req['action'] = 'publish'
             self.hub.handle(dict(req, workspace='W4', confirm=True))
@@ -125,6 +127,9 @@ class JointProductionTests(unittest.TestCase):
             self.assertIn(row['name'], str(output.log.call_args_list))
             expected = [p for p in self.picks if p['species']==k and p['score']>=threshold] * 2
             self.assertEqual(len(expected), 2*(k+1))
+            self.assertEqual(run['picks'],len(expected))
+            self.assertEqual(run['training_picks'],1)
+            self.cs.check_training_pick(output,(50.+80*k-.5)/192,(45.-.5)/160,row['diameter_A'])
             data = self.cs.saved['particles']
             self.assertTrue(np.all(data['location/diameter_A']==row['diameter_A']))
             np.testing.assert_array_equal(data['pick_stats/ncc_score'], [p['score'] for p in expected])
@@ -197,6 +202,7 @@ class JointProductionTests(unittest.TestCase):
             self.assertTrue(json.loads((folder/'config.json').read_text())['score_gap_power'])
             self.assertIn('signed score gap',str(output.log.call_args_list))
             self.assertNotIn('candidate density',str(output.log.call_args_list))
+            self.cs.check_training_pick(output,(50.+80*k-.5)/192,(45.-.5)/160,self.definitions[k]['diameter_A'])
             expected = [p for p in self.picks if p['species']==k and p['score']>=.1]*2
             data = self.cs.saved['particles']
             powers = data['pick_stats/power']
@@ -223,6 +229,8 @@ class JointProductionTests(unittest.TestCase):
             self.cs.project.create_job.return_value = inspector
             self.hub.handle(dict(action='inspect',sample='new',name=req['name'],confirm=True))
             self.assertNotIn('inspect_warning',self.cs.wait())
+            self.assertEqual(self.cs.project.create_job.call_args.kwargs['connections'],
+                             {key:('J100',key) for key in ('particles','micrographs')})
             inspector.interact.assert_called_once_with('get_interactive_info',timeout=60)
             desc = self.cs.project.create_job.call_args.kwargs['desc']
             self.assertIn('105',desc)
@@ -288,6 +296,7 @@ class JointProductionTests(unittest.TestCase):
         self.assertRaises(ValueError, self.hub.handle, dict(req, species=0))
         self.assertRaises(ValueError, self.hub.handle, dict(req, min_score_gap=None))
         self.assertRaises(ValueError, self.hub.handle, dict(req, min_score_gap=.1))
+        self.edit('remove',species=1,index=1)
         self.hub.open('new')
         self.hub.handle(dict(action='resume', sample='new', name='joint'))
         run = self.cs.wait()
@@ -297,6 +306,10 @@ class JointProductionTests(unittest.TestCase):
         for changes in (dict(species_id=False), dict(species_id=0, diameter=77., diameter_px=77./1.25),
                         dict(species_counts=[0,1,1]), dict(species=self.definitions[::-1])):
             self.assertRaises(ValueError, yolo_production.load, folder, dict(meta, **changes), 'cpu')
+        output = self.cs.output()
+        self.hub.handle(dict(action='publish',sample='new',name='joint',workspace='W4',confirm=True))
+        self.assertEqual(self.cs.wait()['published'],'J100')
+        self.cs.check_training_pick(output,129.5/192,44.5/160,90.)
 
     @unittest.skipUnless(teach_yolo.availability('cpu')[0], 'Requires verified YOLO11n weights')
     def test_real_network_reloads_without_original_weights(self):

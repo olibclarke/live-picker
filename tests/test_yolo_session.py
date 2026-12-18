@@ -74,6 +74,44 @@ class SessionTests(unittest.TestCase):
     def edit(self,op,**kwargs):
         return self.session.edit(self.request(op=op,**kwargs))
 
+    def test_training_output_roundtrips_imports_and_guards_frozen_revision(self):
+        import sample_hub
+        import teach_import
+        import yolo_production
+        # The source order differs from the editable gallery. UID precision
+        # matters because neighbouring 64-bit IDs alias as floating point.
+        ids = [str(2**63+i) for i in range(3)]
+        for i, uid in enumerate(ids):
+            self.source.fields[i]['uid'] = uid
+        items = [dict(uid=ids[i],file=f'{i}.mrc',idx=i,shape=[80,96],native_shape=[161,193],
+                      psize_A=4.,native_psize_A=2.,refs=[[.1,.2]]) for i in (2,1,0)]
+        manifest = dict(version=1,project='P1',job='J2',group='exposures',bin=2,images=items)
+        x, y = teach_import._centre(items[1],2,.123,.456)
+        self.edit('add',field=1,x=x,y=y,kind='positive')
+        self.edit('add',field=1,x=0,y=0,kind='positive')
+        self.edit('add',field=1,x=69,y=28,kind='negative')
+        def fitted(n):
+            return dict(identity=self.source.identity,version=self.session.version,
+                        labels_sha256=self.session.label_digest('C'),positives=n)
+        model = fitted(3)
+        labels = yolo_production.training_picks(self.session,model,manifest)
+        cfg, record = dict(project='P1'), {}
+        sample_hub.freeze_training(self.root,cfg,record,labels)
+        self.assertEqual(record['training_picks'],3)
+        self.edit('reset')
+        with self.assertRaisesRegex(ValueError,'changed'):
+            yolo_production.training_picks(self.session,model,manifest)
+        self.assertIsNone(yolo_production.training_picks(self.session,fitted(0),manifest))
+        saved = sample_hub.frozen_training(self.root,cfg)
+        self.assertEqual(saved['rows'],[1,0,0])
+        self.assertEqual([row['uid'] for row in saved['manifest']['images']],[ids[1],ids[0]])
+        self.assertNotIn('refs',saved['manifest']['images'][0])
+        np.testing.assert_allclose(saved['xy'],[[79.5/193,99.5/161],[.123,.456],[0,0]])
+        (self.root/'training.json').write_text('{}')
+        with self.assertRaisesRegex(ValueError,'changed'):
+            sample_hub.frozen_training(self.root,cfg)
+        self.assertIsNone(sample_hub.frozen_training(self.root,{}))
+
     def test_state_and_selection(self):
         state=self.session.state()
         self.assertTrue(state['yolo_available'])

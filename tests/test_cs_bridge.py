@@ -249,6 +249,119 @@ class BridgeTests(unittest.TestCase):
         np.testing.assert_array_equal(d["location/diameter_A"],[280,280])
         np.testing.assert_array_equal(d["location/exp_group_id"],[9,14])
 
+    def training_outputs(self, *, filament=False, corrupt=False):
+        saved = {}
+        def alloc(group, n):
+            data = allocate("particles",n)
+            if group=="training_picks":
+                data["uid"] += 100
+            elif filament:
+                data = scored_output(group,n)
+            if filament:
+                from filament_native import CTF_SCHEMA, FILAMENT_SCHEMA
+                for name,(dtype,shape) in {**CTF_SCHEMA, **FILAMENT_SCHEMA}.items():
+                    data[name] = np.empty((n,*shape),dtype)
+                for name in ("location/min_dist_A","pick_stats/angle_rad","pick_stats/template_idx"):
+                    if group=="particles" or name.startswith("location/"):
+                        data[name] = np.zeros(n,np.float32)
+            return data
+        def reload(group,slots):
+            data = {k:v[::-1].copy() for k,v in saved[group].items()
+                    if k=="uid" or k.split("/")[0] in slots}
+            if corrupt and group=="training_picks":
+                data["location/center_x_frac"][0] += .125
+            return data
+        self.jobs["J99"] = Obj(load_output=reload)
+        self.output.alloc_output.side_effect = alloc
+        self.output.save_output.side_effect = saved.__setitem__
+        return saved
+
+    def test_live_training_picks_preserve_original_source_and_coordinates(self):
+        saved = self.training_outputs()
+        raw = dataset()
+        raw["uid"] -= 200
+        raw["micrograph_blob/shape"][:] = [81,105]
+        self.jobs["J8"] = job("J8",raw)
+        sample,_ = bridge.open_source("P1","J8",bin=4)
+        sample["images"].reverse()
+        labels = dict(manifest=sample,rows=[0,0,1],xy=[[.1,.25],[.2,.5],[.9,.75]])
+        with bridge.live_run("P1","W5",self.manifest,training=labels) as active:
+            active.progress(2,2,2,1.)
+            active.finish(self.picks)
+        self.output.add_output.assert_any_call(type="particle",name="training_picks",slots=["location"])
+        self.output.connect.assert_any_call(target_input="training_micrographs",source_job_uid="J8",
+                                            source_output="exposures")
+        result = saved["training_picks"]
+        np.testing.assert_array_equal(result["location/micrograph_uid"],raw["uid"][[1,1,0]])
+        np.testing.assert_array_equal(result["location/center_x_frac"],np.float32([.1,.2,.9]))
+        np.testing.assert_array_equal(result["location/center_y_frac"],[.25,.5,.75])
+        np.testing.assert_array_equal(result["location/micrograph_shape"],[[81,105]]*3)
+        np.testing.assert_array_equal(result["location/micrograph_idx"],[0,0,1])
+        np.testing.assert_array_equal(result["location/exp_group_id"],[9,9,14])
+        np.testing.assert_array_equal(result["location/diameter_A"],[280]*3)
+        np.testing.assert_array_equal(saved["particles"]["location/micrograph_uid"],np.uint64(U[::-1]))
+        self.assertNotIn("pick_stats/ncc_score",result)
+
+    def test_republish_verifies_training_picks_even_outside_production_subset(self):
+        sample = dict(self.manifest,images=self.manifest["images"][:1])
+        path = self.root/"subset.json"
+        path.write_text(json.dumps(sample))
+        self.picks.write_text(json.dumps(dict(picks=[self.marks[1]])))
+        labels = dict(manifest=self.manifest,rows=[1],xy=[[.1,.2]])
+        saved = self.training_outputs(corrupt=True)
+        with self.assertRaisesRegex(RuntimeError,"training_picks.*center_x_frac"):
+            bridge.publish_picks("P1","W5",path,self.picks,publish=True,training=labels)
+        self.output.connect.assert_called_once()
+        np.testing.assert_array_equal(saved["training_picks"]["location/micrograph_uid"],np.uint64(U[1:]))
+
+    def test_training_validation_precedes_creation_and_rechecks_source_before_saving(self):
+        sample = dict(self.manifest,review=dict(training=1))
+        labels = dict(manifest=sample,rows=[0],xy=[[.1,.2]])
+        for invalid in (dict(manifest=dict(sample,project="P2")),dict(rows=[1]),dict(rows=[-1]),
+                        dict(rows=[True]),dict(xy=[[np.nan,.2]]),dict(xy=[[1.,.2]]),
+                        dict(rows=[0,0],xy=[[.1,.2],[.1,.2]])):
+            with self.assertRaises(ValueError),bridge.live_run("P1","W5",self.manifest,
+                                                               training={**labels,**invalid}):
+                pass
+        self.cs.create_external_job.assert_not_called()
+        sample["job"] = "J8"
+        original = dataset()
+        self.jobs["J8"] = job("J8",original)
+        with self.assertRaisesRegex(ValueError,"changed"),bridge.live_run("P1","W5",self.manifest,
+                                                                         training=labels) as active:
+            active.progress(2,2,2,1.)
+            original["micrograph_blob/idx"][0] = 9
+            active.finish(self.picks)
+        self.output.save_output.assert_not_called()
+
+    def test_filament_training_output_preserves_order_ctf_and_native_track_fields(self):
+        from filament_native import encode, CTF_SCHEMA, FILAMENT_SCHEMA
+        for key,(dtype,shape) in CTF_SCHEMA.items():
+            self.raw.setdefault(key,np.zeros((2,*shape),dtype))
+        self.raw["ctf/type"] = np.array(["simple","simple"])
+        self.raw["ctf/df1_A"][:] = [9500,10300]
+        self.raw["mscope_params/accel_kv"] = np.array([300,300])
+        self.jobs["J9"] = job("J9",self.raw)
+        saved = self.training_outputs(filament=True)
+        def event(i,points):
+            item = self.manifest["images"][i]
+            tracks = [dict(id="track",score=.76,points=points)] if points else []
+            return encode(item,tracks,np.zeros(item["shape"],np.float32),factor=2,diameter=10,spacing=5)
+        training = event(0,[[5,8],[7,8],[9,8]])
+        path = self.root/"tracks.jsonl"
+        path.write_text("".join(json.dumps(e)+"\n" for e in [event(0,[]),event(1,[[3,4],[5,4]])]))
+        with patch.object(bridge,"save_exposures"),patch.object(bridge,"verify_exposures"):
+            bridge.publish_picks("P1","W5",self.root,path,publish=True,diameter=10,
+                                 training=dict(manifest=self.manifest,events=[training]))
+        self.output.add_output.assert_any_call(type="particle",name="training_picks",
+                                               slots=["location","filament","ctf"])
+        result = saved["training_picks"]
+        self.assertFalse(any(k.startswith("pick_stats/") for k in result))
+        for key,(dtype,_) in FILAMENT_SCHEMA.items():
+            np.testing.assert_array_equal(result[key],np.asarray(training["filament"][key],dtype))
+        np.testing.assert_array_equal(result["ctf/df1_A"],[9500]*3)
+        np.testing.assert_array_equal(saved["particles"]["ctf/df1_A"],[10300]*2)
+
     def test_inspect_only_exact_outputs_and_leave_waiting(self):
         inputs = {k: Obj(connections=[Obj(job_uid="J10",output=k)]) for k in ("particles","micrographs")}
         native = Mock(uid="J13",status="waiting",inputs=inputs)

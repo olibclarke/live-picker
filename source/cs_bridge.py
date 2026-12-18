@@ -75,9 +75,13 @@ class Login:
                            password=None, host=None, base_port=None)
 
 
+_login_lock = Lock()
+
+
 def client(instance_info, *, masks=False):
     """Check account, health and version without opening a project or creating jobs."""
-    if os.environ.get("LIVE_PICKER_SERVER_WORKER") == "1":
+    worker = os.environ.get("LIVE_PICKER_SERVER_WORKER") == "1"
+    if worker:
         # A missing login must never fall through to either instance_info.json
         # or the SDK's saved CLI account, even if one exists in this HOME.
         from server_auth import _WorkerLogin
@@ -88,19 +92,26 @@ def client(instance_info, *, masks=False):
     except ImportError:
         raise RuntimeError("Install the cryosparc-tools release matching your v5 server") from None
     try:
-        with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), warnings.catch_warnings():
-            # SDK validation warnings can contain values from the token store.
-            warnings.filterwarnings("ignore", category=UserWarning, module=r"cryosparc\.auth")
-            if isinstance(instance_info, Login):
-                cs = instance_info.open(CryoSPARC)
-            else:
-                settings = json.loads(read_json(instance_info))
-                if not (settings.get("host") or settings.get("base_url")):
-                    raise ValueError("Missing server in settings")
-                cs = CryoSPARC(**settings)
-            if not cs.test_connection():
-                raise RuntimeError()
-            version = str(cs.api.config.get_version())
+        if worker:
+            # Worker logins use a token in memory and never read the SDK token store.
+            cs = instance_info.open(CryoSPARC)
+        else:
+            # catch_warnings changes process-wide state on Python 3.11/3.12.
+            with _login_lock, warnings.catch_warnings():
+                # SDK validation warnings can contain values from the token store.
+                warnings.filterwarnings("ignore", category=UserWarning, module=r"cryosparc\.auth")
+                if isinstance(instance_info, Login):
+                    cs = instance_info.open(CryoSPARC)
+                else:
+                    settings = json.loads(read_json(instance_info))
+                    if not (settings.get("host") or settings.get("base_url")):
+                        raise ValueError("Missing server in settings")
+                    cs = CryoSPARC(**settings)
+        # test_connection() prints the server URL. Call its health endpoint
+        # directly so overlapping requests never swap or close sys.stdout.
+        if cs.api.health() != "OK":
+            raise RuntimeError()
+        version = str(cs.api.config.get_version())
     except Exception:
         if isinstance(instance_info, Login):
             raise RuntimeError(instance_info.failure) from None
@@ -1168,6 +1179,19 @@ def read_picks(path, images, *, complete=False, with_scores=False):
                 raise ValueError("Expected numeric x_frac and y_frac")
             return x, y
         coords = np.fromiter(map(pair,picks), dtype=np.dtype((np.float64,2)), count=len(picks))
+    coords = _pick_coordinates(indices, coords)
+    if with_scores:
+        result = {k:np.concatenate(v) for k,v in stats.items()}
+        if segments:
+            result["filament"] = segments
+            result["filament_axes"] = filament_axes
+        return indices,coords,diameter,result
+    return indices, coords, diameter
+
+
+def _pick_coordinates(indices, coords):
+    if coords.shape != (len(indices), 2) or coords.dtype.kind not in "fiu":
+        raise ValueError("Expected one numeric [x_frac,y_frac] pair per pick")
     if not np.all((coords >= 0) & (coords < 1)):
         raise ValueError("Coordinates must be finite fractions in [0,1)")
     coords = coords.astype(np.float32)
@@ -1177,13 +1201,7 @@ def read_picks(path, images, *, complete=False, with_scores=False):
     same_field = indices[order[1:]] == indices[order[:-1]]
     if np.any(same_field & np.all(coords[order[1:]] == coords[order[:-1]],axis=1)):
         raise ValueError("Duplicate pick at CryoSPARC coordinate precision")
-    if with_scores:
-        result = {k:np.concatenate(v) for k,v in stats.items()}
-        if segments:
-            result["filament"] = segments
-            result["filament_axes"] = filament_axes
-        return indices,coords,diameter,result
-    return indices, coords, diameter
+    return coords
 
 
 def location_columns(src, items, rows, xy):
@@ -1203,15 +1221,19 @@ def location_columns(src, items, rows, xy):
     return {"location/"+key: arr for key,arr in values.items()}
 
 
-def reload_source(project, manifest, *, review_ctf=False):
-    optional = [] if review_ctf else ["ctf","mscope_params"]
-    src = source(project, manifest["job"]+":"+manifest["group"], "exposure", [RAW],
-                 optional, review_ctf=review_ctf)
-    for item in manifest["images"]:
+def _check_exposures(src, images):
+    for item in images:
         key = item["uid"]
         if key not in src.rows:
             raise ValueError(f"Source no longer contains exposure UID {key}")
         same_exposure(item, src.data, src.rows[key])
+
+
+def reload_source(project, manifest, *, review_ctf=False):
+    optional = [] if review_ctf else ["ctf","mscope_params"]
+    src = source(project, manifest["job"]+":"+manifest["group"], "exposure", [RAW],
+                 optional, review_ctf=review_ctf)
+    _check_exposures(src, manifest["images"])
     src.denoised = None
     endpoint = manifest.get("sources",{}).get("denoised")
     # Display-only metadata is identical for two slots in the same output.
@@ -1247,21 +1269,21 @@ def review_defocus(manifest, *, instance_info=None):
     return {**_source_defocus(src,images),**found}
 
 
-def verify_output(project, job_id, particle_ids, values):
+def verify_output(project, job_id, particle_ids, values, *, name="particles"):
     # A new controller verifies the finalized location slot by uint64 particle ID.
     slots=["location"]+(["pick_stats"] if "pick_stats/ncc_score" in values else [])
     if "filament/filament_uid" in values:
         slots.extend(["filament","ctf"])
-    saved = project.find_job(job_id).load_output("particles",slots=slots)
+    saved = project.find_job(job_id).load_output(name,slots=slots)
     expected, observed = np.argsort(particle_ids), np.argsort(saved["uid"])
     if not np.array_equal(particle_ids[expected], np.asarray(saved["uid"])[observed]):
-        raise RuntimeError(f"{job_id} particle UID read-back failed")
+        raise RuntimeError(f"{job_id} {name} particle UID read-back failed")
     for key, arr in values.items():
         actual = np.asarray(saved[key])[observed]
         if key in ("location/micrograph_path","ctf/type") and actual.dtype.kind in "SO":
             actual = np.asarray([os.fsdecode(v) for v in actual],dtype=object)
         if not np.array_equal(actual, arr[expected]):
-            raise RuntimeError(f"{job_id} read-back failed for {key}")
+            raise RuntimeError(f"{job_id} {name} read-back failed for {key}")
 
 
 def inspector_parent(src):
@@ -1569,12 +1591,91 @@ def start_inspector(project,workspace,job_id,count,picks,*,instance_info=None,cr
     return job.uid
 
 
+def _training_labels(training, project_id, filament):
+    """Freeze only reviewed labels, indexed against their own sample rather than the batch."""
+    manifest = training["manifest"]
+    validate_manifest(manifest, project_id)
+    images = manifest["images"]
+    if manifest.get("bridge")=="relion" or filament != ("events" in training):
+        raise ValueError("Training labels and CryoSPARC run have different sources or modes")
+    segments = {}
+    if filament:
+        from filament_native import event_columns
+        indices = {item["uid"]:i for i,item in enumerate(images)}
+        rows, xy, tracks = [], [], set()
+        for event in training["events"]:
+            i = indices.pop(uid(event["uid"]), None)
+            if i is None:
+                raise ValueError("Unknown or repeated training exposure")
+            for key, arr in event_columns(event, tracks).items():
+                if key.startswith("filament/"):
+                    segments.setdefault(key,[]).append(arr)
+            xy.extend(event["xy"])
+            rows.extend([i]*len(event["xy"]))
+    else:
+        rows, xy = training["rows"], training["xy"]
+    limit = manifest.get("review",{}).get("training",len(images))
+    if (not rows or type(limit) is not int or not 0<limit<=len(images)
+            or any(type(i) is not int or not 0<=i<limit for i in rows)):
+        raise ValueError("Expected picks on training images only")
+    rows = np.asarray(rows,dtype=np.intp)
+    return SimpleNamespace(manifest=manifest,rows=rows,xy=_pick_coordinates(rows,np.asarray(xy)),
+                           segments=segments)
+
+
+def _training_source(project, src, labels):
+    """Reuse already reloaded metadata for a batch on the same exposure group."""
+    manifest = labels.manifest
+    if (manifest["job"]+":"+manifest["group"] == src.endpoint and
+            (not labels.segments or manifest.get("sources",{}).get("denoised") ==
+             getattr(src.denoised,"endpoint",None))):
+        _check_exposures(src, manifest["images"])
+        if labels.segments and src.denoised:
+            _check_exposures(src.denoised, manifest["images"])
+        return src
+    return reload_source(project,manifest)
+
+
+def _filament_values(project, src, items, rows, segments, values, *, scored):
+    from filament_native import complete_columns
+    parent = inspector_parent(src)
+    if parent is None:
+        raise ValueError("Filament output requires CTF and microscope metadata")
+    index = np.asarray([parent.rows[f["uid"]] for f in items],dtype=np.intp)[rows]
+    for key, data in complete_columns(segments,parent.data,index).items():
+        if scored or not key.startswith("pick_stats/"):
+            values[key] = data
+    values["location/exp_group_id"] = values["ctf/exp_group_id"]
+    values["location/min_dist_A"] = np.zeros(len(rows),np.float32)
+    apply_filament_defocus(project,parent,values)
+
+
+def _particle_output(job, name, items, rows, diameter, values):
+    output = job.alloc_output(name,len(rows))
+    fields = columns(output)
+    if diameter is not None:
+        for key in ("location/diameter_A","location/particle_diameter_A"):
+            if key in fields:
+                values[key] = np.full(len(rows),diameter,dtype=np.float32)
+    if "location/micrograph_idx" in fields:
+        values["location/micrograph_idx"] = np.asarray([f["idx"] for f in items])[rows]
+    if "location/exp_group_id" not in fields:
+        values.pop("location/exp_group_id",None)
+    for key, arr in values.items():
+        output[key][:] = arr
+    particle_ids = np.asarray(output["uid"]).copy()
+    if np.unique(particle_ids).size != len(rows):
+        raise ValueError("CryoSPARC allocated nonunique particle UIDs")
+    return output, particle_ids
+
+
 class ExternalRun:
     def __init__(self, project, job, src, manifest):
         self.uid, self.job, self.project = job.uid, job, project
         self.src, self.manifest = src, manifest
         self.total = len(manifest["images"])
         self.saved = None
+        self.labels = self.training_saved = None
         self.has_exposures = inspector_parent(src) is not None
         self.event = None
         self.last_log = self.last_poll = -math.inf
@@ -1654,49 +1755,43 @@ class ExternalRun:
         if stats:
             values["pick_stats/ncc_score"] = stats["scores"]
             if self.filament:
-                from filament_native import complete_columns
                 if stats["filament_axes"]!=self.filament_axes:
                     raise ValueError("Filament score mapping differs from the frozen run")
-                parent = inspector_parent(self.src)
-                index = np.asarray([parent.rows[f["uid"]] for f in items],dtype=np.intp)[rows]
-                values.update(complete_columns(stats["filament"],parent.data,index))
+                _filament_values(self.project,self.src,items,rows,stats["filament"],values,scored=True)
                 for key in ("pick_stats/ncc_score","pick_stats/power"):
                     if np.ptp(values[key])==0:
                         job.log(f"All traces have the same {key}. Inspect may hide them with strict thresholds.")
-                values["location/exp_group_id"] = values["ctf/exp_group_id"]
-                values["location/min_dist_A"] = np.zeros(len(rows),np.float32)
-                apply_filament_defocus(self.project,parent,values)
             elif self.overlap:
                 values["pick_stats/power"] = (1+99*stats["overlap"].astype(np.float64)).astype(np.float32)
             elif self.score_gap_power:
                 values["pick_stats/power"] = species_gap_power(stats["score_gaps"])
             else:
                 values["pick_stats/power"] = density_power(values,diameter,stats["scores"] if self.weighted else None)
-        output = job.alloc_output("particles",len(rows))
-        fields = columns(output)
         if diameter is not None:
             job.log(f"Picker diameter {diameter:g} Å")
-            for key in ("location/diameter_A","location/particle_diameter_A"):
-                if key in fields:
-                    values[key] = np.full(len(rows),diameter,dtype=np.float32)
-        if "location/micrograph_idx" in fields:
-            values["location/micrograph_idx"] = np.asarray([f["idx"] for f in items])[rows]
-        if "location/exp_group_id" not in fields:
-            values.pop("location/exp_group_id",None)
-        for key, arr in values.items():
-            output[key][:] = arr
-        particle_ids = np.asarray(output["uid"]).copy()
-        if np.unique(particle_ids).size != len(rows):
-            raise ValueError("CryoSPARC allocated nonunique particle UIDs")
+        output, particle_ids = _particle_output(job,"particles",items,rows,diameter,values)
+        labels = self.labels
+        if labels is not None:
+            src = _training_source(self.project, self.src, labels)
+            images = labels.manifest["images"]
+            trained = location_columns(src,images,labels.rows,labels.xy)
+            if labels.segments:
+                _filament_values(self.project,src,images,labels.rows,labels.segments,trained,scored=False)
+            extra, ids = _particle_output(job,"training_picks",images,labels.rows,diameter,trained)
         save_exposures(job,self.src,items)
         job.save_output("particles",output)
         self.saved = particle_ids, values
         job.log(f"Saved {len(rows):,} particle locations. No extraction requested.")
+        if labels is not None:
+            job.save_output("training_picks",extra)
+            self.training_saved = ids, trained
+            job.log(f"Saved {len(ids):,} training picks from {src.endpoint} as training_picks. "
+                    "Use the original training micrographs for extraction. No score cutoff applied.")
 
 
 @contextlib.contextmanager
 def external(project, workspace, src, manifest, title,scored=False,overlap=False,weighted=False,
-             filament=False,filament_axes=None,score_gap_power=False):
+             filament=False,filament_axes=None,score_gap_power=False,training=None):
     if overlap and not scored:
         raise ValueError("Overlap requires a centre score")
     parent = inspector_parent(src)
@@ -1705,6 +1800,12 @@ def external(project, workspace, src, manifest, title,scored=False,overlap=False
     if filament:
         from filament_native import axis_config
         filament_axes = axis_config(filament_axes or {})
+    labels = None
+    if training is not None:
+        labels = _training_labels(training,manifest["project"],filament)
+        original = _training_source(project,src,labels)
+        if filament and inspector_parent(original) is None:
+            raise ValueError("Training filaments require CTF and microscope metadata")
     description = score_description(scored,overlap,weighted,filament,score_gap_power=score_gap_power,
                                     **(filament_axes or {}))
     if score_gap_power:
@@ -1735,10 +1836,21 @@ def external(project, workspace, src, manifest, title,scored=False,overlap=False
     if filament:
         particle_slots.extend(["filament","ctf"])
     job.add_output(type="particle", name="particles", slots=particle_slots)
+    if labels is not None:
+        # Keep training provenance when predicting on a different exposure group.
+        connected = {src.endpoint,getattr(src.denoised,"endpoint",None)}
+        if original.endpoint not in connected:
+            job.add_input(type="exposure",name="training_micrographs",min=1,max=1,slots=[RAW])
+            if job.connect(target_input="training_micrographs",source_job_uid=original.job.uid,
+                           source_output=original.group) is False:
+                raise RuntimeError(f"Could not connect training source {original.endpoint} to {job.uid}")
+        job.add_output(type="particle",name="training_picks",
+                       slots=["location"]+(["filament","ctf"] if filament else []))
     if parent is not None:
         passthrough = "micrographs" if parent.endpoint==src.endpoint else "denoised"
         job.add_output(type="exposure",name="micrographs",passthrough=passthrough,slots=[RAW])
     run = ExternalRun(project, job, src, manifest)
+    run.labels = labels
     run.scored,run.overlap,run.weighted = scored,overlap,weighted
     run.score_gap_power = score_gap_power
     run.filament = filament
@@ -1761,6 +1873,8 @@ def external(project, workspace, src, manifest, title,scored=False,overlap=False
     if run.saved is None:
         raise RuntimeError("External job ended without particle locations")
     verify_output(project, job.uid, *run.saved)
+    if labels is not None:
+        verify_output(project, job.uid, *run.training_saved, name="training_picks")
     if parent is not None:
         verify_exposures(project,job.uid,manifest["images"],parent is src.denoised)
     print(f"Verified {manifest['project']}/{job.uid}:particles", flush=True)
@@ -1768,7 +1882,7 @@ def external(project, workspace, src, manifest, title,scored=False,overlap=False
 
 @contextlib.contextmanager
 def live_run(project, workspace, manifest, *, instance_info=None, title=None, scored=False,
-             overlap=False, weighted=False, filament=False, filament_axes=None, score_gap_power=False):
+             overlap=False, weighted=False, filament=False, filament_axes=None, score_gap_power=False, training=None):
     """Explicitly start a monitored External job for a batch. Does not touch Live picks.
 
     Call run.progress(done, total, picks, elapsed_seconds) as results arrive, then
@@ -1781,13 +1895,13 @@ def live_run(project, workspace, manifest, *, instance_info=None, title=None, sc
     src = reload_source(controller, manifest)
     title = title or f"Picker inference · {src.job.uid} · {len(manifest['images']):,} images"
     with external(controller,workspace,src,manifest,title,scored,overlap,weighted,filament,filament_axes,
-                  score_gap_power=score_gap_power) as run:
+                  score_gap_power=score_gap_power,training=training) as run:
         yield run
 
 
 def publish_picks(project, workspace, folder, picks, *, publish=False, offline=False,
                   instance_info=None, diameter=None, title=None, weighted=False, created=None, log=None,
-                  filament=None, score_gap_power=None):
+                  filament=None, score_gap_power=None, training=None):
     """Validate reviewed fractional centres. Only explicit publish=True creates a job."""
     if type(publish) is not bool or (offline and publish):
         raise ValueError("Select either offline checking or explicit publication")
@@ -1825,7 +1939,7 @@ def publish_picks(project, workspace, folder, picks, *, publish=False, offline=F
     version = hashlib.sha256(rows.tobytes() + xy.tobytes()).hexdigest()[:12]
     title = title or f"Picker locations · {src.job.uid} · {len(rows):,} picks · {version}"
     with external(controller,workspace,src,manifest,title,bool(stats),"overlap" in stats,weighted,
-                  filament,stats.get("filament_axes"),score_gap_power=score_gap_power) as run:
+                  filament,stats.get("filament_axes"),score_gap_power=score_gap_power,training=training) as run:
         if created:
             created(run.uid,run.has_exposures)
         if log:

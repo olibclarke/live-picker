@@ -100,10 +100,16 @@ Choose **Models… → Export model**. On the other workstation use **Import mod
 ## Run the full job or another source
 
 1. Choose **Run YOLO** or **Run filaments**. Keep the source or choose another job in the same project with matching input type, binning and pixel size. Filaments also require matching dimensions.
-2. Use **Check run source**. Try a small **Image limit** first. Leave it blank to process the full job from the first image. Runs freeze model predictions and settings. Manual additions and exclusions stay in the sample.
+2. Use **Check run source**. Try a small **Image limit** first. Leave it blank to process the full job from the first image. Each run saves its model, settings and training labels at launch.
 3. The particle export cutoff starts at **0.10**, independent of the preview. To export adjusted NCC scores, preview **Combined score** and enable **Use combined scores (slower)** in the run dialog.
 4. Confirm the CryoSPARC workspace for a monitored External job or save privately and publish later. Monitor under **Production runs**. **Pause** preserves progress. **Resume** uses the original model and creates a new External job for a monitored run.
-5. Choose **Inspect picks** or **Inspect segments** to queue Inspect Particle Picks. Finalize the selection before extracting. To extract every exported pick use the External job’s particles directly.
+5. Choose **Inspect picks** or **Inspect segments** to review predictions from the `particles` output. To extract all predictions, connect `particles` directly to **Extract From Micrographs**.
+
+### Reuse training picks in CryoSPARC
+
+Connect the External job’s **training_picks** output to another job, or enter `J123:training_picks` as a particle source in Live Picker. For extraction, pair it with the **original training micrographs**, even if production used a different job or image limit.
+
+This output contains the positive centres used in the fit, including accepted imports and corrections. Joint runs include only the selected species. Filament runs include ordered segment centres from accepted training traces. Prediction cutoffs and length filters don’t apply. Rejections, unreviewed suggestions and labels from earlier models stay out. If you apply saved weights without new labels, the job omits this output.
 
 ### Multiple GPUs
 

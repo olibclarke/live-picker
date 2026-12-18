@@ -16,7 +16,8 @@ import torch
 
 import filament_yolo
 import filament_fit
-from filament_production import setup, snapshot, load
+from filament_native import event_columns
+from filament_production import setup, snapshot, load, training_picks
 from filament_geometry import arc_length_A
 from filament_model import Ridge
 from test_filament_model import example
@@ -327,6 +328,46 @@ class FilamentProductionTests(unittest.TestCase):
         self.send('undo')
         self.freeze(self.root)
         self.assertRaises(FileExistsError,self.freeze,self.root)
+
+    def test_training_picks_freeze_only_fitted_centres_on_original_detector(self):
+        self.open('denoised')
+        native = [2*n+1 for n in self.s.shape]  # Incomplete edge bins.
+        images = [dict(r,native_shape=native,native_psize_A=1.) for r in self.sample.rows]
+        manifest = dict(images=images[::-1],bin=2)
+        blank = dict(identity=self.s.identity,version=self.s.version,model_id=self.s.model['key'])
+        self.assertIsNone(training_picks(self.s,blank,manifest))
+        self.send('label',field=0,kind='keep',points=self.line)
+        self.send('label',field=0,kind='junk',points=[[12,14],[44,14]])
+        self.send('label',field=0,kind='keep',points=[[20,22],[24,22]])
+        save_legacy_fit(self.s,'filter')
+        self.send('label',field=1,kind='keep',points=self.line)
+        self.send('threshold',threshold=1.)
+        self.send('min_length',min_length_A=10000.)
+        model = self.freeze(self.root)
+        result = training_picks(self.s, model, manifest)
+        stored = json.dumps(result, allow_nan=False)
+        self.assertEqual(result['manifest'],manifest)
+        event, = json.loads(stored)['events']
+        self.assertEqual(event['uid'],images[0]['uid'])
+        traces = [t for t in self.s.current['trained'] if t['kind']=='keep']
+        points = np.concatenate([t['points'] for t in traces])
+        expected = ((points+.5)*2-.5)/np.array(native[::-1])
+        np.testing.assert_array_equal(event['xy'],expected.astype(np.float32))
+        self.assertEqual(event['scores'],[1.]*len(points))
+        tracks = set()
+        columns = event_columns(event,tracks)
+        self.assertEqual(len(tracks),2)
+        np.testing.assert_array_equal(columns['filament/inter_box_dist_A'],8.)
+        np.testing.assert_array_equal(columns['filament/position_A'][-2:],[8.,16.])
+        for rows in ([images[1]], [images[0]]*2):
+            self.assertRaises(ValueError,training_picks,self.s,model,dict(manifest,images=rows))
+        self.assertRaises(ValueError,training_picks,self.s,dict(model,model_id='stale'),manifest)
+        self.send('label',field=0,kind='keep',points=[[30,27],[65,27]])
+        self.assertRaisesRegex(ValueError,'changed',training_picks,self.s,model,manifest)
+        self.assertRaisesRegex(ValueError,'Fit the latest',training_picks,self.s,
+                               dict(model,version=self.s.version),manifest)
+        manifest['images'].clear()
+        self.assertEqual(json.dumps(result, allow_nan=False), stored)
 
     def test_length_filter_uses_smoothed_centres_and_replays_frozen_floor(self):
         self.open()

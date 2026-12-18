@@ -5,6 +5,7 @@ from base64 import b64encode
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+import re
 from tempfile import NamedTemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -44,6 +45,11 @@ PREFIX = "live-picker/"
 BUNDLE = "live-picker-connected"
 
 
+def packaged_readme(data):
+    """Keep static examples offline without embedding recordings in every launcher."""
+    return re.sub(rb"<!-- recording -->.*?<!-- /recording -->\n\n", b"", data, flags=re.S)
+
+
 def source_files(root=ROOT):
     files = {}
     for name in FILES:
@@ -51,6 +57,7 @@ def source_files(root=ROOT):
         if not path.is_file() or path.resolve() != root.resolve()/name:
             raise ValueError(f"Expected a regular source file at {name}")
         files[name] = path.read_bytes()
+    files["README.md"] = packaged_readme(files["README.md"])
     return files
 
 

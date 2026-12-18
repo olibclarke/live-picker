@@ -19,9 +19,6 @@ class UncachedClient:
     def __init__(self, *a, **kw):
         raise AssertionError("A shared worker must never consult a saved personal login")
 
-    def test_connection(self):
-        return True
-
     def find_project(self, project):
         return self.api.users.me().id, project
 
@@ -64,7 +61,7 @@ class ServerAuthTests(unittest.TestCase):
             if self.tokens.get(uid) != auth:
                 raise ValueError('Revoked token '+auth)
             return SimpleNamespace(id=uid, emails=[SimpleNamespace(address=self.profiles[uid])])
-        return SimpleNamespace(users=SimpleNamespace(me=me), config=self.api.config)
+        return SimpleNamespace(users=SimpleNamespace(me=me), config=self.api.config, health=lambda: "OK")
 
     def sign_in(self, uid='one'):
         return server_auth.authenticate(self.url, self.profiles[uid].upper(), self.password, ttl=120)
