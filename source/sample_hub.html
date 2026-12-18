@@ -112,6 +112,13 @@ dd {font-size:16px}
 #run-min-score-gap {width:132px;min-height:20px;padding:0;accent-color:var(--accent);cursor:pointer}
 #run-gap-value {min-width:33px;color:var(--accent)}
 #run-gap-note {flex-basis:100%;font-size:12px}
+#run-gpus {padding-top:9px}
+#gpu-summary {font-size:13px;color:var(--muted)}
+#gpu-options {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(225px,100%),1fr));gap:6px;margin:8px 0}
+#gpu-options label {font-size:13px;flex-wrap:nowrap;cursor:pointer;border:1px solid var(--line);border-radius:7px;padding:7px 9px}
+#gpu-options label:has(:checked) {border-color:var(--active-line);background:var(--soft)}
+#gpu-options input {flex:none;cursor:pointer}
+#gpu-status {margin-top:6px}
 #use-preview-cutoff {justify-self:start;font-size:12px;padding:4px 9px;min-height:28px;color:var(--accent)}
 #filament-axes {display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:end;gap:8px}
 #filament-axes label {font-size:13px}
@@ -596,6 +603,12 @@ form .actions {justify-content:flex-end}
         </div>
         <div id="run-source-preview" class="notice" role="status" hidden></div>
       </div>
+      <details id="run-gpus">
+        <summary>GPU selection · <span id="gpu-summary"></span></summary>
+        <p id="gpu-status" class="sub" role="status"></p>
+        <div id="gpu-options" role="group" aria-label="GPUs for this run" aria-describedby="gpu-note" hidden></div>
+        <p class="sub" id="gpu-note" hidden></p>
+      </details>
       <div id="destination">
         <label class="check" id="relion-write-option" hidden><input id="relion-write" type="checkbox" disabled> Create an External job in the original RELION project</label>
         <label class="check" id="monitor-option"><input id="monitor" type="checkbox"><span id="monitor-text">Monitor in CryoSPARC and save picks there</span></label>
@@ -768,6 +781,7 @@ function runCard(r,locked) {
   if (filament && Number.isFinite(r.tracks)) meta.push(count(r.tracks)+(r.tracks===1?' trace':' traces'));
   if (r.strong) meta.push('Strong corrections (' + count(r.strong_used) + (r.strong_used===1 ? ' rejection)' : ' rejections)'));
   if (r.limit) meta.push('First '+count(r.limit)+' images');
+  if (r.gpu_labels?.length) meta.push(r.gpu_labels.join(', '));
   if (linked(r)) meta.push('CryoSPARC '+[r.workspace,r.cs_job].filter(Boolean).join(' / '));
   if (r.inspect_job) meta.push(['Inspect '+r.inspect_job,r.inspect_status].filter(Boolean).join(' · '));
   set(q('.sub'),meta.join(' · '));
@@ -887,7 +901,7 @@ function render() {
   galleryControls(locked || !enabled);
   if (probeRequest) $('prepare').disabled=true;
   $('check-run-source').disabled=locked || !(connected || rel) || !!runProbe;
-  if (runProbe) $('launch').disabled=true;
+  if (runProbe || gpuProbe) $('launch').disabled=true;
   for (const el of document.querySelectorAll('.cancel')) el.disabled = sending;
   $('confirm').disabled = (!connected && staged?.action!=='publish_relion') || stale || sending || (Boolean(busy) && staged?.action!=='pause');
   $('active').hidden = $('production').hidden = !s;
@@ -1904,15 +1918,70 @@ function runSource(){
   if ((state.connected || snapshot.bridge==='relion') && $('run-limit').value) params.limit=$('run-limit').valueAsNumber;
   return params;
 }
+let gpuProbe=null;
+const selectedGPUs=()=>[...$('gpu-options').querySelectorAll('input:checked')];
+function gpuSummary(){
+  const n=selectedGPUs().length;
+  put('gpu-summary',n ? n+' selected' : 'Automatic (one device)');
+}
+function resetGPUs(){
+  gpuProbe=null;
+  $('run-gpus').open=false;
+  $('gpu-options').replaceChildren();
+  $('gpu-options').hidden=$('gpu-note').hidden=true;
+  put('gpu-status','');
+  gpuSummary();
+}
+$('gpu-options').onchange=gpuSummary;
+$('run-gpus').ontoggle=async()=>{
+  if (!$('run-gpus').open) {
+    gpuProbe=null;
+    render();
+    return;
+  }
+  const options=$('gpu-options');
+  if (options.childElementCount || gpuProbe) return;
+  const probe=gpuProbe=choices('production_gpus');
+  show($('gpu-status'),'Checking available GPUs…');
+  render();
+  try {
+    const {gpus,message}=await probe;
+    if (gpuProbe!==probe) return;
+    if (!validSnapshot(launchMode)) throw new Error('The model changed. Reopen the run form.');
+    if (!Array.isArray(gpus) || !gpus.every(g=>Number.isSafeInteger(g?.id) && g.id>=0 && g.label))
+      throw new Error('GPU selection is unavailable.');
+    show($('gpu-status'),message || (!gpus.length && 'No GPUs available for selection.'));
+    if (!gpus.length) return;
+    for (const gpu of gpus) {
+      const label=document.createElement('label'),input=document.createElement('input');
+      input.type='checkbox';
+      input.value=gpu.id;
+      label.className='check';
+      label.append(input,gpu.label);
+      options.append(label);
+    }
+    options.hidden=false;
+    show($('gpu-note'),(gpus.length>1 ? 'Select multiple GPUs to process micrographs in parallel. ' : '')+
+      'Other jobs may share the same GPU. Leave unchecked for automatic selection.');
+  } catch(e) {
+    if (gpuProbe===probe) show($('gpu-status'),e.message+' Close and reopen GPU selection to retry.');
+  } finally {
+    if (gpuProbe===probe) {
+      gpuProbe=null;
+      render();
+    }
+  }
+};
 function clearRunProbe(){
   runProbe?.abort();
   runProbe=null;
   checkedRun=null;
   put('check-run-source','Check run source');
   $('run-source-preview').hidden=true;
-  $('check-run-source').disabled=$('launch').disabled=stale || sending || !!state?.busy;
+  $('check-run-source').disabled=stale || sending || !!state?.busy;
+  $('launch').disabled=$('check-run-source').disabled || !!gpuProbe;
 }
-$('launch-dialog').addEventListener('close',clearRunProbe);
+$('launch-dialog').addEventListener('close',()=>{resetGPUs();clearRunProbe();});
 async function checkRunSource(){
   if ((!state.connected && snapshot?.bridge!=='relion') || runProbe || sending) return;
   const form=$('launch-form');
@@ -2035,6 +2104,7 @@ function launchDialog(mode,threshold,species) {
   const input=(f||u).input;
   const denoised=input==='denoised';
   $('launch-form').reset();
+  resetGPUs();
   clearOutputs($('launch-form'));
   const rel=s.bridge==='relion';
   $('filament-axes').hidden=$('filament-ncc').disabled=$('filament-power').disabled=!f||rel;
@@ -2099,14 +2169,16 @@ function launchDialog(mode,threshold,species) {
 }
 $('launch-form').onsubmit = async e => {
   e.preventDefault();
-  if (runProbe) return;
+  if (runProbe || gpuProbe) return;
   if (!checkedRun && needsCheck(runSource()) && !await checkRunSource()) return;
-  if (!e.target.reportValidity()) return;
+  if (gpuProbe || !e.target.reportValidity()) return;
   if (!validSnapshot(launchMode)) return errorAt(e.target,'The saved model changed. Reopen the run form to use the latest revision.');
   const s=snapshot,u=launchMode==='yolo'?s.yolo:null,f=launchMode==='filament'?s.filament:null;
   const payload = {action:'launch',...runSource(),version:(f||u).version,name:$('run-name').value,
     threshold:f?.threshold ?? $('run-threshold').valueAsNumber};
   useCheckedOutputs(payload,checkedRun);
+  const devices=selectedGPUs();
+  if (devices.length) payload.gpu_ids=devices.map(input=>Number(input.value));
   Object.assign(payload,{encoder:launchMode,input:(f||u).input,model_id:(f||u).model_id});
   if(u)payload.ranking=$('run-ranking').checked?'combined':'yolo';
   if(usePowerGap())payload.score_gap_power=true;
@@ -2124,6 +2196,7 @@ $('launch-form').onsubmit = async e => {
   const model=f ? filamentName(f)+' · '+filamentSummary(f)+' · Spacing '+s.spacing_A+' Å\n'+filamentScores(payload) :
     'YOLO · '+runModelSummary(u)+'\n'+(payload.score_gap_power?powerGapMapping:nccMapping('yolo',payload.ranking==='combined'));
   confirmJob(payload,'Start '+payload.name+' in CryoSPARC?',detail+'\n'+s.name+' · '+model+
+    (devices.length?'\n'+devices.map(input=>input.parentElement.textContent).join(', '):'')+
     '\nThis creates an external job to report progress and save '+(f?'filament segments':'picks')+'. A matching run resumes from saved progress.',
     'Create external job and start');
 };

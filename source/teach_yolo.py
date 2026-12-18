@@ -490,6 +490,13 @@ def _junk_interiors(train,labels,brush,masks):
     return junk
 
 
+def native_bf16(device):
+    """CUDA tensor allocation may be emulated on cards without BF16 convolutions."""
+    device = torch.device(device)
+    return (device.type == 'cuda' and torch.cuda.get_device_capability(device)[0] >= 8
+            and torch.cuda.is_bf16_supported())
+
+
 def _train(train,labels,brush,device,weights,seed,steps,*,pretrained=True,junk=None,initial=None,light=False):
     net=initial if initial is not None else _model(weights,device,seed,pretrained)
     crops=_Crops(train,labels,device,seed,brush,junk)
@@ -511,7 +518,7 @@ def _train(train,labels,brush,device,weights,seed,steps,*,pretrained=True,junk=N
         del net.rejection_projection
     correct=light and any(not row[2] for pts in labels.values() for row in pts)
     history=[]
-    mixed=device.type=='cuda' and torch.cuda.is_bf16_supported()
+    mixed=native_bf16(device)
     for i in range(steps):
         factor=min(1.,(i+1)/8)*(.55+.45*math.cos(math.pi*i/steps))
         for group in opt.param_groups:

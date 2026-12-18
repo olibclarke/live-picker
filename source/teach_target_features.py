@@ -45,7 +45,7 @@ def encode(net, images, positions, diameter, *, batch=48):
         raise ValueError("Group images by working shape")
     (h,w), scale = y.geometry(shape,diameter)
     device=next(net.parameters()).device
-    mixed = device.type == 'cuda' and torch.cuda.is_bf16_supported()
+    mixed = y.native_bf16(device)
     frames = y._channels([y._resized(a,(h,w)) for a in images],device)
     grid = _grid(device)
     counts = [len(q) for q in positions]

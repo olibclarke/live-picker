@@ -105,6 +105,12 @@ Choose **Models… → Export model**. On the other workstation use **Import mod
 4. Confirm the CryoSPARC workspace for a monitored External job or save privately and publish later. Monitor under **Production runs**. **Pause** preserves progress. **Resume** uses the original model and creates a new External job for a monitored run.
 5. Choose **Inspect picks** or **Inspect segments** to queue Inspect Particle Picks. Finalize the selection before extracting. To extract every exported pick use the External job’s particles directly.
 
+### Multiple GPUs
+
+Full runs use one GPU by default. Open **GPU selection** in the run dialog and check the devices to use. Each GPU gets the same frozen YOLO model. They share the micrographs and write one result in source order. Interactive updates still use one device. Parallel inference helps most when image reading and CPU processing can keep up.
+
+In CryoSPARC mode the picker checks the local worker's enabled GPU slots at launch and resume. The picker does not reserve devices in the CryoSPARC scheduler. Check for competing jobs first. See [GPU setup](SERVER.md#gpu-selection).
+
 ### Interpret the outputs
 
 Inspect can round slider limits or reset both axes when you move one. The picker checks the initial particle limits and warns if it cannot verify them. Check the selected count before finishing.

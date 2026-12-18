@@ -6,13 +6,15 @@ An atomic checksum file identifies the last committed batch. Only the unfinished
 tail can be discarded on recovery. No micrographs or dense scores are cached.
 """
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 import fcntl
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
-from threading import Event
+from queue import SimpleQueue
+from threading import Event, local
 from typing import Callable
 
 import numpy as np
@@ -167,16 +169,66 @@ def _row(item, points, factor, scored=True, overlap=False, *, combined=False, sc
     return (line+"\n").encode(), len(xy)
 
 
+def _score_flags(predict):
+    return (getattr(predict, 'combined', False) is True,
+            getattr(predict, 'score_gap_power', False) is True)
+
+
+@contextmanager
+def _device_workers(predictors, items, threshold, filament, paused):
+    """Give each inference thread its own model and let free threads take the next image."""
+    if predictors is None:
+        yield None
+        return
+    available = SimpleQueue()
+    for predict in predictors:
+        available.put(predict)
+    worker = local()
+
+    def bind():
+        worker.predict = available.get_nowait()
+
+    @torch.inference_mode()
+    def infer(i, prepared):
+        image = prepared.result()
+        if image is None or paused.is_set():
+            return None
+        predict = worker.predict
+        device = torch.device(predict.device)
+        # CUDA's current device and inference mode are both thread-local.
+        with torch.cuda.device(device) if device.type == "cuda" else nullcontext():
+            if filament:
+                # The filament predictor releases the GPU before CPU tracing.
+                paths = predict(image, threshold, exposure_uid=items[i]["uid"])
+                return image, paths
+            with gpu_scheduler.slot('production', cancel=paused, device=predict.device) as granted:
+                if not granted or paused.is_set():
+                    return None
+                return None, predict(image, threshold)
+
+    pool = ThreadPoolExecutor(max_workers=len(predictors), initializer=bind,
+                              thread_name_prefix="inference")
+    try:
+        def submit(indices, prepared):
+            # map yields in input order even when the last image finishes first.
+            return pool.map(infer, indices, prepared)
+        yield submit
+    finally:
+        pool.shutdown(cancel_futures=True)
+
+
 @torch.inference_mode()
 def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, diameter: float,
         threshold: float, paused: Event, progress: Callable, batch_size=4, overlap_scorer=None,
-        predict_plane=None, spacing=None, filament_axes=None, read_workers=1) -> bool:
+        predict_plane=None, predict_planes=None, spacing=None, filament_axes=None, read_workers=1) -> bool:
     """Return False at a pause boundary, True on completion.
 
     The optional scorer annotates each in-bounds point with an overlap score,
     given the stacked CPU model inputs, per-field points and binned Å/pixel.
     Filament predictors receive the exposure UID to match reviewed exclusions
     when the production job has reordered or subset the fields.
+    For parallel inference, supply one replica per device in predict_planes.
+    Batch size grows to at least the replica count so all devices can work.
     Use parallel readers only for a thread-safe source. Rows always commit in
     manifest order and at most one more batch is prepared ahead of inference.
     """
@@ -184,20 +236,33 @@ def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, dia
     total = len(items)
     shape, pixel = _geometry(items, factor)
     positive(diameter, "diameter")
+    if predict_planes is not None:
+        if (predict_plane is not None or not isinstance(predict_planes, (tuple, list))
+                or not predict_planes or any(not callable(p) or getattr(p, 'device', None) is None
+                                             for p in predict_planes)):
+            raise ValueError("Choose one predictor per device")
+        devices = [torch.device(p.device) for p in predict_planes]
+        if (len(set(devices)) != len(devices)
+                or any(d.type == 'cuda' and d.index is None for d in devices)):
+            raise ValueError("Use distinct, explicit inference devices")
+        if len({_score_flags(p) for p in predict_planes}) != 1:
+            raise ValueError("Inference devices must use the same scoring settings")
+        predict_plane = predict_planes[0]
     if (type(threshold) not in (float,int) or not 0 <= threshold <= 1
             or (threshold == 0 and predict_plane is None)
             or type(batch_size) is not int or batch_size < 1):
         raise ValueError("Invalid threshold or batch size")
     if predict_plane is not None and (net is not None or overlap_scorer is not None):
         raise ValueError("Choose one inference path")
+    if predict_planes is not None:
+        batch_size = max(batch_size, len(predict_planes))
     if type(read_workers) is not int or not 1 <= read_workers <= 4:
         raise ValueError("Expected between one and four image readers")
     limit = peak_limit(shape, diameter, pixel)
     pix = pixel * 500 / diameter
     overlap = overlap_scorer is not None
     filament = spacing is not None
-    combined = getattr(predict_plane, 'combined', False) is True
-    score_gap_power = getattr(predict_plane, 'score_gap_power', False) is True
+    combined, score_gap_power = _score_flags(predict_plane)
     if score_gap_power and (combined or overlap or filament):
         raise ValueError("Species score gaps require ordinary YOLO confidence scores")
     relion = manifest.get("bridge") == "relion"
@@ -239,9 +304,13 @@ def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, dia
             return done == total
         if net is not None:
             net.eval()
-        with ThreadPoolExecutor(max_workers=min(batch_size,read_workers), thread_name_prefix="micrograph") as pool:
+        with (ThreadPoolExecutor(max_workers=min(batch_size,read_workers), thread_name_prefix="micrograph") as pool,
+              _device_workers(predict_planes, items, threshold, filament, paused) as infer):
             def ahead(start):
-                return pool.map(prepare,range(start,min(start+batch_size,total)))
+                indices = range(start, min(start+batch_size,total))
+                if infer is not None:
+                    return infer(indices, [pool.submit(prepare, i) for i in indices])
+                return pool.map(prepare,indices)
             pending = ahead(done)
             while done < total:
                 # Let a free reader start the next batch as soon as it
@@ -254,7 +323,9 @@ def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, dia
                     return False
                 if predict_plane is None:
                     images = torch.cat(images)
-                if filament:
+                if infer is not None:
+                    images, fields = zip(*images, strict=True)
+                elif filament:
                     # The filament predictor acquires a slot for the network
                     # call only so CPU tracing doesn't stall other previews.
                     fields = [predict_plane(a,threshold,exposure_uid=item["uid"])

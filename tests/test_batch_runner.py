@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Disconnected tests of streaming inference, pixel geometry and crash recovery."""
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 from pathlib import Path
 import tempfile
-from threading import Event, current_thread
+from threading import Event, current_thread, local
 import unittest
 from unittest.mock import patch
 
@@ -51,6 +52,141 @@ class BatchTests(unittest.TestCase):
                        paused=self.paused, progress=lambda *r: self.reports.append(r), batch_size=2)
         options.update(kwargs)
         return batch_runner.run(self.root, self.manifest, **options)
+
+    def replicas(self, predict):
+        def replica(device):
+            def run(image, threshold, **kwargs):
+                self.assertTrue(torch.is_inference_mode_enabled())
+                return predict(image, threshold, **kwargs)
+            run.device = device
+            return run
+        return [replica("cpu:0"), replica("cpu:1")]
+
+    def test_parallel_devices_overlap_and_preserve_scores_and_source_order(self):
+        self.arrays[:,0,0] = np.arange(5)
+        following = Event()
+        context = local()
+        owners = {}
+        calls = []
+
+        @contextmanager
+        def cuda_scope(device):
+            context.device = str(device)
+            try:
+                yield
+            finally:
+                del context.device
+
+        @contextmanager
+        def slot(kind, *, cancel, device):
+            self.assertEqual((kind, cancel, device), ('production', self.paused, context.device))
+            self.assertIs(owners.setdefault(device, current_thread()), current_thread())
+            yield True
+
+        def predict(image, threshold):
+            self.assertEqual(threshold, .70)
+            i = int(image[0,0])
+            if i == 0:
+                self.assertTrue(following.wait(5))
+            calls.append(i)
+            if i == 2:
+                following.set()
+            return [dict(x=i, y=4, score=.9, score_gap=(i-2)/4)]
+
+        predictors = self.replicas(predict)
+        for n, replica in enumerate(predictors):
+            replica.device = f'cuda:{n}'
+            replica.score_gap_power = True
+        with (patch.object(torch.cuda, 'device', cuda_scope),
+              patch.object(batch_runner.gpu_scheduler, 'slot', slot)):
+            self.assertTrue(self.invoke(net=None, predict_planes=predictors, batch_size=1))
+        self.assertEqual(set(owners), {'cuda:0','cuda:1'})
+        self.assertEqual(len(set(owners.values())),2)
+        self.assertLess(calls.index(2),calls.index(0))
+        self.assertEqual(sorted(calls),list(range(5)))
+        self.assertEqual(self.reports,[(0,5,0),(2,5,2),(4,5,4),(5,5,5)])
+        rows = [json.loads(line) for line in self.path.read_text().splitlines()]
+        self.assertEqual([row['uid'] for row in rows], [item['uid'] for item in self.items])
+        self.assertEqual([row['score_gaps'] for row in rows], [[(i-2)/4] for i in range(5)])
+
+    def test_parallel_failure_pause_and_resume_match_serial_bytes(self):
+        self.arrays[:,0,0] = np.arange(5)
+        def predict(image, threshold):
+            i = int(image[0,0])
+            return [dict(x=i, y=12, score=.84, combined=.5+i/10)]
+        predict.combined = True
+        with tempfile.TemporaryDirectory() as tmp, patch.object(self,'root',Path(tmp)):
+            self.assertTrue(self.invoke(net=None,predict_plane=predict))
+            expected = (self.root/'picks.jsonl').read_bytes()
+
+        def interrupted(image, threshold):
+            if image[0,0]==3:
+                raise RuntimeError('inference failed')
+            return predict(image,threshold)
+        broken, ready = self.replicas(interrupted), self.replicas(predict)
+        for replica in broken+ready:
+            replica.combined = True
+        def pause(done, *_):
+            if done==4:
+                self.paused.set()
+        with patch.object(batch_runner.gpu_scheduler,'slot',side_effect=lambda *a,**kw: nullcontext(True)):
+            with self.assertRaisesRegex(RuntimeError,'inference failed'):
+                self.invoke(net=None,predict_planes=broken)
+            self.assertEqual(self.reports[-1], (2,5,2))
+            self.assertEqual(len(self.path.read_bytes().splitlines()), 2)
+            self.reads.clear()
+            self.assertFalse(self.invoke(net=None,predict_planes=ready,progress=pause))
+            self.assertEqual(len(self.path.read_bytes().splitlines()), 4)
+            self.assertTrue(set(self.reads).isdisjoint({0,1}))
+            self.reads.clear()
+            self.paused.clear()
+            self.assertTrue(self.invoke(net=None,predict_planes=ready[:1]))
+            self.assertEqual(self.reads,[4])
+            self.assertEqual(self.path.read_bytes(),expected)
+
+    def test_parallel_pause_bounds_prefetch_and_drops_unfinished_batch(self):
+        def predict(image,threshold):
+            self.paused.set()
+            return []
+        with patch.object(batch_runner.gpu_scheduler,'slot',side_effect=lambda *a,**kw: nullcontext(True)):
+            self.assertFalse(self.invoke(net=None,predict_planes=self.replicas(predict)))
+        self.assertLessEqual(len(self.reads),4)
+        self.assertEqual(self.reports,[(0,5,0)])
+        self.assertEqual(self.path.read_bytes(),b'')
+
+    def test_parallel_filaments_pass_exposure_uids_and_retain_segment_metadata(self):
+        self.arrays[:,0,0] = np.arange(5)
+        for item in self.items:
+            item['native_psize_A'] = 1.
+        def predict(image, threshold, *, exposure_uid):
+            i = int(image[0,0])
+            self.assertEqual(exposure_uid,self.items[i]['uid'])
+            return [dict(id='track',score=.8,points=[[3,i],[5,i],[7,i]])]
+        for bridge in ('cryosparc','relion'):
+            with (self.subTest(bridge=bridge), tempfile.TemporaryDirectory() as tmp,
+                  patch.object(self,'root',Path(tmp)), patch.dict(self.manifest,bridge=bridge),
+                  patch.object(batch_runner.gpu_scheduler,'slot',side_effect=AssertionError('nested slot'))):
+                opts = dict(net=None, predict_planes=self.replicas(predict), spacing=6., threshold=0.)
+                self.assertTrue(self.invoke(**opts))
+                self.assertTrue(self.invoke(**opts))  # recheck committed segments
+                self.assertEqual(self.reports[-1],(5,5,15,5))
+                records = (self.root/'picks.jsonl').read_text().splitlines()
+                self.assertEqual([json.loads(r)['uid'] for r in records], [m['uid'] for m in self.items])
+
+    def test_invalid_parallel_models_fail_before_opening_checkpoint(self):
+        first, second = self.replicas(lambda *_: [])
+        for invalid in ([], [first,first], [None], [lambda *_: []]):
+            with self.assertRaises(ValueError):
+                self.invoke(net=None,predict_planes=invalid)
+        with self.assertRaises(ValueError):
+            self.invoke(net=None,predict_planes=[first],predict_plane=second)
+        with self.assertRaises(ValueError):
+            self.invoke(predict_planes=[first])
+        for key in ('score_gap_power', 'combined'):
+            with patch.object(second,key,True,create=True), self.assertRaisesRegex(ValueError,'scoring'):
+                self.invoke(net=None,predict_planes=[first,second])
+        self.assertFalse(self.path.exists())
+        self.assertFalse(self.reads)
 
     def test_resume_checksum_partial_tail_and_native_centres(self):
         def pause(*report):

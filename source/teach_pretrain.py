@@ -93,7 +93,7 @@ def fit(fields, diameter_px, device, progress, *, total_fields, total_positives=
                     net = y._model(y.weight_path(), device, seed).train()
                     anchors, stride = y._anchors(device)
                     opt = torch.optim.AdamW(y._step_groups(net), weight_decay=.0005, fused=device.type=='cuda')
-                    mixed = device.type == 'cuda' and torch.cuda.is_bf16_supported()
+                    mixed = y.native_bf16(device)
                 if start == 0:
                     crops = y._Crops(train, labels, device, seed + done, junk=junk)
                     selections = _selections(crops, updates)

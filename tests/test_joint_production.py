@@ -70,6 +70,38 @@ class JointProductionTests(unittest.TestCase):
         self.request = dict(request, action='launch', encoder='yolo', name='joint',
                             model_id=result['info']['model_id'])
 
+    def test_parallel_run_and_revoked_gpu_on_resume(self):
+        from contextlib import nullcontext
+        from production_devices import Card
+        self.preview()
+        req = dict(self.request, species=0, score_gap_power=True, gpu_ids=[1,0])
+        self.assertRaises(ValueError, self.hub.handle, req)  # CPU picker
+        self.hub.device = 'cuda'
+        cards = [Card(0,'Compute',(0,1,0,0),2),Card(1,'Compute',(0,3,0,0),4)]
+        load = yolo_production.load
+        def restore(folder,meta,device,**kwargs):
+            return load(folder,meta,'cpu',**kwargs)
+        with (patch('production_devices.inventory',return_value=cards),
+              patch.object(torch.cuda,'device',side_effect=lambda d:nullcontext()),
+              patch.object(yolo_production,'load',side_effect=restore) as restore_mock):
+            self.hub.handle(req)
+            run = self.cs.wait()
+            self.assertEqual(run['status'],'completed')
+            self.assertEqual(run['gpu_labels'],[cards[1].label,cards[0].label])
+            self.assertEqual([c.args[2] for c in restore_mock.call_args_list],['cuda:1','cuda:0'])
+            folder = self.cs.root/'new/runs/joint'
+            rows = list(map(json.loads,(folder/'picks.jsonl').read_text().splitlines()))
+            self.assertEqual(len(rows),2)
+            self.assertTrue(all(r['score_gaps'] for r in rows))
+            # Simulate a recovered checkpoint after the worker's slots changed.
+            cards.pop()
+            self.hub.update(folder,status='paused')
+            self.hub.handle(dict(action='resume',sample='new',name='joint'))
+            self.hub.jobs.submit(lambda:None).result(timeout=10)
+            self.assertIn('no longer permitted',self.hub.status()['error'])
+            self.assertEqual(restore_mock.call_count,2)
+            self.cs.project.create_external_job.assert_not_called()
+
     def test_immediate_and_deferred_publication(self):
         self.preview()
         # Two runs from one preview. The second publishes after an unrelated edit.

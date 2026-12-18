@@ -20,7 +20,7 @@ species_joint teach_joint teach_species
 teach_discrimination teach_junk_score teach_target_features teach_ranking rank_calibration
 teach_import teach_pick_review teach_similarity pretrain_source teach_pretrain pretrain_setup filament_geometry filament_metadata filament_metrics
 filament_model filament_session filament_production filament_native
-server_auth server_ui server_mode server_workers server_proxy gpu_scheduler lab_http lab_login
+server_auth server_ui server_mode server_workers server_proxy gpu_scheduler production_devices lab_http lab_login
 """.split()
 PAGES = ["sample_hub.html", "review.html", "teach_review.html", "filament_review.html", "server_login.html"]
 LOGIN_ART = ["login_ryr1.webp", "login_stomatin.webp", "login_vault.webp"]
@@ -31,12 +31,12 @@ yolo_session filament_yolo filament_join filament_geometry filament_metadata fil
 connected_picker species_joint teach_joint teach_species joint_production
 teach_discrimination teach_junk_score teach_ranking rank_calibration
 filament_model filament_production filament_reuse model_library model_transfer model_http release
-server_auth server_ui server_mode gpu_scheduler lab_http lab_login
+server_auth server_ui server_mode gpu_scheduler production_devices lab_http lab_login
 """.split()
 # Explicit inputs only. Never walk the checkout, sample directory or user configuration.
 RUNTIME = [name+".py" for name in MODULES] + PAGES + LOGIN_ART + ["tweetnacl.js"]
 SUPPORT = ["build_release.py", "source_access.py", "portable_picker.py"]
-METADATA = ["LICENSE", "CITATION.cff", "README.md", "GUIDE.md", "SERVER.md", "THIRD_PARTY.md", "CONTRIBUTING.md", "SECURITY.md",
+METADATA = ["LICENSE", "CITATION.cff", "README.md", "AGENTS.md", "GUIDE.md", "SERVER.md", "THIRD_PARTY.md", "CONTRIBUTING.md", "SECURITY.md",
             "docs/screenshots/ryr1.webp", "docs/screenshots/hemoglobin.webp", "docs/screenshots/filaments.webp",
             "requirements.txt", "requirements-encoders.txt", ".gitignore", ".github/workflows/test.yml"]
 FILES = METADATA + ["source/"+name for name in RUNTIME+SUPPORT] + ["tests/test_"+t+".py" for t in TESTS]

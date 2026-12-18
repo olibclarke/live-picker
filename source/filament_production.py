@@ -178,7 +178,7 @@ def load(folder, meta, device='cpu', *, keep_curve=False):
         frame = Frame.prepare(a, width)
         if net is not None:
             # Keep CPU tracing and joining outside the shared GPU slot.
-            with gpu_scheduler.slot('production'):
+            with gpu_scheduler.slot('production', device=device):
                 out = engine.outputs(net,frame)
             ridge = engine.ridge(frame, out, levels)
         else:

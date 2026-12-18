@@ -170,7 +170,7 @@ class SampleHandler(Handler):
             if n>262144 and event.get('op')!='import':
                 raise ValueError('Invalid request size')
             server,hub = self.server,self.server.hub
-            if self.path=='/api/hub' and event.get('action') in ('projects','relion_jobs'):
+            if self.path=='/api/hub' and event.get('action') in ('projects','relion_jobs','production_gpus'):
                 # Project listings can be slow. Keep the picker responsive to typed IDs.
                 return self.send(hub.handle(event))
             if self.path=='/api/teach/import-preview':

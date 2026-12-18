@@ -84,6 +84,12 @@ python3 live_picker.py --setup --server --lab-http --device cuda \
 
 Share the printed HTTP URL with the port. The server uses the direct client address and ignores forwarded addresses. Changing networks requires a fresh login. Chrome may label the page **Not secure**. HTTPS-only browsers need the HTTPS setup.
 
+## GPU selection
+
+Use `CUDA_VISIBLE_DEVICES` to restrict the service to approved GPU UUIDs. Put the interactive GPU first. The HTTPS example pins one card. To enable parallel full runs, expose multiple cards when starting the service. Users can select a subset in **GPU selection**. The server queues picker work separately on each GPU. CryoSPARC jobs and other programs can still use those cards.
+
+CryoSPARC runs require a local worker matching the workstation hostname. The picker compares the worker's GPU resource slots with visible hardware. Put the registered `cryosparcw` on PATH or set `LIVE_PICKER_CS_WORKER` to its absolute path for exact PCI matching. Without PCI information, the picker only offers models whose entire hardware group is registered and enabled. Ambiguous or missing devices are excluded. GPU numbers can differ between CryoSPARC, CUDA and `nvidia-smi`.
+
 ## Verify and maintain
 
 - Test from an allowed and an excluded network. Check the address, certificate or **Lab HTTP** notice, and **Download source**. With two accounts, verify that samples stay separate.

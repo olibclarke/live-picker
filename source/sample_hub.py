@@ -18,6 +18,7 @@ import torch
 
 import batch_runner
 import gpu_scheduler
+import production_devices
 import cs_bridge as cs
 from sample_gallery import Gallery
 import encoders
@@ -623,41 +624,59 @@ class Hub:
                     raise ValueError('Production source changed. Start another run.')
             else:
                 write_json(mp,manifest)
-            with gpu_scheduler.slot('production', cancel=self.paused) as granted:
-                if not granted:
-                    raise Paused('Paused before loading the model')
-                predict = None
-                axes = None
+            axes = scorer = net = predict = replicas = None
+            if encoder in ('filament','yolo'):
                 if encoder=='filament':
                     import filament_production
                     axes = filament_axes(s,cfg)
                     if any(row['shape']!=model['shape'] for row in items):
                         raise ValueError('Select matching filament image dimensions.')
-                    predict = filament_production.load(folder,model,self.device,keep_curve=is_relion(s))
-                    net = None
-                elif encoder=='template':
-                    import template_production
-                    predict = template_production.load(folder,model,self.device)
-                    net = None
-                elif encoder=='unet':
-                    import teach_production
-                    predict = teach_production.load(folder,model,self.device)
-                    net = None
-                elif encoder=='yolo':
-                    import yolo_production
-                    predict = yolo_production.load(folder,model,self.device,
-                                                   min_score_gap=cfg.get('min_score_gap'),
-                                                   score_gap_power=gap_power)
-                    net = None
-                elif encoder=='cnn':
-                    net = load(folder/'model.npz',self.device).to(memory_format=torch.channels_last)
+                    def restore(device):
+                        return filament_production.load(folder,model,device,keep_curve=is_relion(s))
                 else:
-                    net = encoders.load_inference(encoder,folder/'model.npz',self.device,self.encoder_weights)
-                scorer=None
-                if cfg.get('isolation'):
-                    from isolation import OverlapEnsemble
-                    verify_profile(folder/'isolation',cfg['isolation'])
-                    scorer=OverlapEnsemble(folder/'isolation',self.device)
+                    import yolo_production
+                    def restore(device):
+                        return yolo_production.load(folder,model,device,
+                            min_score_gap=cfg.get('min_score_gap'),score_gap_power=gap_power)
+                # Re-query the local worker on every launch/resume, including
+                # automatic single GPU. Never trust a cached or browser list.
+                cards = production_devices.select(self.device,self.connected,self.info,record.get('gpu_ids'))
+                self.update(folder,gpu_labels=[c.label for c in cards])
+                if cards:
+                    replicas = []
+                    for card in cards:
+                        if self.paused.is_set():
+                            raise Paused('Paused before loading the model')
+                        with torch.cuda.device(card.device), gpu_scheduler.slot(
+                                'production', cancel=self.paused, device=card.device) as granted:
+                            if not granted:
+                                raise Paused('Paused before loading the model')
+                            replica = restore(card.device)
+                            replica.device = card.device
+                            replicas.append(replica)
+                else:
+                    with gpu_scheduler.slot('production', cancel=self.paused) as granted:
+                        if not granted:
+                            raise Paused('Paused before loading the model')
+                        predict = restore(self.device)
+            else:
+                with gpu_scheduler.slot('production', cancel=self.paused) as granted:
+                    if not granted:
+                        raise Paused('Paused before loading the model')
+                    if encoder=='template':
+                        import template_production
+                        predict = template_production.load(folder,model,self.device)
+                    elif encoder=='unet':
+                        import teach_production
+                        predict = teach_production.load(folder,model,self.device)
+                    elif encoder=='cnn':
+                        net = load(folder/'model.npz',self.device).to(memory_format=torch.channels_last)
+                    else:
+                        net = encoders.load_inference(encoder,folder/'model.npz',self.device,self.encoder_weights)
+                    if cfg.get('isolation'):
+                        from isolation import OverlapEnsemble
+                        verify_profile(folder/'isolation',cfg['isolation'])
+                        scorer=OverlapEnsemble(folder/'isolation',self.device)
             workspace = cfg['workspace']
             self.update(folder,total=len(items),status='running',**(axes or {}))
             if self.paused.is_set():
@@ -676,6 +695,8 @@ class Hub:
                     if scorer is not None:
                         run.job.log("Isolation ensemble SHA-256 "+cfg['isolation'])
                     run.job.log(self.model_log(cfg))
+                    if record.get('gpu_labels'):
+                        run.job.log("YOLO inference on " + ", ".join(record['gpu_labels']))
                 start,base = monotonic(),record['seconds']
                 initial = None
                 def progress(done,total,picks,tracks=None):
@@ -694,7 +715,7 @@ class Hub:
                     readers = 2 if cfg['denoised'] else 4
                 complete = batch_runner.run(folder,manifest,read,net,diameter=cfg['diameter'],
                         threshold=cfg['threshold'],paused=self.paused,progress=progress,batch_size=self.batch_size,
-                        read_workers=readers,
+                        read_workers=readers,predict_planes=replicas,
                         overlap_scorer=scorer,predict_plane=predict,
                         spacing=model['spacing'] if encoder=='filament' else None,filament_axes=axes)
                 if not complete:
@@ -976,6 +997,8 @@ class Hub:
         if not isinstance(req,dict):
             raise ValueError('Expected a JSON object')
         action = req['action']
+        if action=='production_gpus':
+            return production_devices.choices(self.device,self.connected,self.info)
         if action=='projects':
             if not self.connected:
                 raise ValueError('CryoSPARC is not connected.')
@@ -1083,6 +1106,11 @@ class Hub:
                 self.submit('Publishing picks',self.publish,s,folder,workspace,picks)
             elif action in ('launch','resume'):
                 folder = s.real/'runs'/name_of(req['name'])
+                if 'gpu_ids' in req:
+                    production_devices.validate(req['gpu_ids'])
+                    target = req.get('encoder') if action=='launch' else self.runs[folder.name].get('encoder')
+                    if target not in ('yolo','filament') or torch.device(self.device).type!='cuda':
+                        raise ValueError('GPU selection requires a CUDA YOLO run.')
                 if action=='launch':
                     view = self.status()['sample']
                     encoder = req.get('encoder',s.encoder)
@@ -1171,7 +1199,10 @@ class Hub:
                 if r['workspace'] and (req.get('confirm') is not True or not self.connected):
                     raise ValueError('Confirm creation of a new linked job')
                 self.paused.clear()
-                self.update(folder,status='queued',error=None)
+                # GPU selection is an execution setting. The frozen model, source,
+                # checkpoint and score mapping stay unchanged across restarts.
+                selected = req.get('gpu_ids') if action=='launch' else req.get('gpu_ids',r.get('gpu_ids'))
+                self.update(folder,status='queued',error=None,gpu_ids=selected,gpu_labels=[])
                 self.submit('Picking · '+folder.name,self.batch,s,folder)
             else:
                 raise ValueError('Unknown operation')

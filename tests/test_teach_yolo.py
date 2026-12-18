@@ -19,6 +19,16 @@ class TeachYOLO(unittest.TestCase):
         cls.addClassCleanup(torch.set_num_threads,torch.get_num_threads())
         torch.set_num_threads(2)
 
+    def test_mixed_precision_requires_native_bf16(self):
+        with (patch.object(torch.cuda,'is_bf16_supported',return_value=True),
+              patch.object(torch.cuda,'get_device_capability',return_value=(7,5)) as capability):
+            self.assertFalse(y.native_bf16('cpu'))
+            capability.assert_not_called()
+            self.assertFalse(y.native_bf16('cuda:1'))
+            capability.assert_called_once_with(torch.device('cuda:1'))
+            capability.return_value=(8,0)
+            self.assertTrue(y.native_bf16('cuda'))
+
     def test_rejection_replay_respects_ownership_padding_and_positive_guards(self):
         class Head(nn.Module):
             def forward(self,xs):

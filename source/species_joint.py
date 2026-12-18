@@ -302,7 +302,7 @@ def fit(images, labels, masks, *, diameters=DIAMETERS, names=NAMES, negatives=No
                 layer.eval()
         for group in opt.param_groups:
             group['peak'] *= .05
-    mixed = device.type == 'cuda' and torch.cuda.is_bf16_supported()
+    mixed = y.native_bf16(device)
     history = []
     for i in range(steps):
         factor = min(1., (i+1)/8) * (.55 + .45*math.cos(math.pi*i/steps))

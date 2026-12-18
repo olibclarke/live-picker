@@ -27,7 +27,7 @@ Keep the terminal open and visit [the local picker](http://127.0.0.1:8769/). Rep
 
 1. Choose **New sample**, select a project and source job, then enter the diameter or filament width in Å.
 2. Preview the micrographs. Reserve some for testing. Label centres or trace a filament, then check suggestions on the test images.
-3. Run the full job. Review picks in **Inspect Particle Picks** in CryoSPARC or **ManualPick** in RELION before extraction.
+3. Run the full job. To split it across cards, open [GPU selection](GUIDE.md#multiple-gpus). Review picks in **Inspect Particle Picks** in CryoSPARC or **ManualPick** in RELION before extraction.
 
 [User guide](GUIDE.md) · [Local files](GUIDE.md#local-micrographs) · [Security](SECURITY.md) · [Build and test](CONTRIBUTING.md)
 

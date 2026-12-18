@@ -79,11 +79,18 @@ def status(*, directory=None):
 
 
 @contextmanager
-def slot(kind='interactive', *, cancel=None, trim=False):
+def slot(kind='interactive', *, cancel=None, trim=False, device=None):
     """Grant a compute slot. Yield False if a queued production run was paused."""
     if kind not in ('interactive', 'production'):
         raise ValueError('Invalid GPU queue class')
     root = _directory()
+    # All workers of this gateway inherit the same CUDA visibility and order.
+    # Keep the default queue shared with interactive work on logical GPU 0.
+    if root is not None and device is not None:
+        import torch
+        cuda_device = torch.device(device)
+        if cuda_device.type == 'cuda' and cuda_device.index:
+            root = _directory(root/f'cuda-{cuda_device.index}')
     if root is None or getattr(_thread, 'active', False):
         yield True
         return
@@ -113,7 +120,10 @@ def slot(kind='interactive', *, cancel=None, trim=False):
             # Training scratch memory can otherwise stay cached while idle.
             cuda = getattr(sys.modules.get('torch'), 'cuda', None)
             if cuda is not None and cuda.is_initialized():
-                cuda.synchronize()
+                if device is None:
+                    cuda.synchronize()
+                elif cuda_device.type == 'cuda':
+                    cuda.synchronize(cuda_device)
                 if trim:
                     cuda.empty_cache()
     finally:
