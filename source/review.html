@@ -1,0 +1,1688 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Particle review · Live picker</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme:dark;
+  --bg:#08111e; --panel:#111f30; --surface:#192d43; --input:#0a1625;
+  --ink:#eef6ff; --muted:#afc3d8; --line:#324961; --control-line:#435c77;
+  --accent:#b9d9eb; --on-accent:#0b2746; --accent-hover:#d5ecfa; --soft:#213f5d;
+  --hover:#243f5a; --active-line:#729bc0; --inset:#152941;
+  accent-color:var(--accent);
+  --amber:#ffbd66; --green:#79e6b6; --red:#ff9ba9; --yellow:#ffdc51; --cyan:#79fcfb;
+}
+body {
+  margin:0; padding:clamp(8px,1.2vh,18px); background:var(--bg); color:var(--ink);
+  box-sizing:border-box; min-height:100dvh; display:flex; flex-direction:column;
+  font:14px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  font-variant-numeric:tabular-nums;
+}
+#pr-scope {
+  width:100%; box-sizing:border-box; flex:none; container:pr / inline-size;
+  margin:auto; max-width:clamp(936px,calc(214vh - 604px),1500px);
+  background:var(--panel); border:1px solid var(--line); border-radius:12px; overflow:hidden;
+}
+button:enabled {cursor:pointer}
+:is(button,select,input,a):focus-visible {outline:3px solid var(--accent); outline-offset:1px}
+#pr-scope *{box-sizing:border-box}
+#pr-scope :is(button,select){font:inherit;font-weight:500;color:inherit;display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--control-line);background:var(--surface);padding:6px 10px;border-radius:7px;line-height:1.3;min-height:32px;touch-action:manipulation;white-space:nowrap}
+#pr-scope button:not(:disabled):hover{background:var(--hover);border-color:var(--accent)}
+#pr-scope button:disabled{opacity:.45}
+#pr-scope button[aria-pressed=true]{background:var(--soft);color:var(--accent);border-color:var(--active-line)}
+#pr-scope .pr-head,#pr-scope .pr-row,#pr-scope .pr-actions,#pr-scope .pr-tools,#pr-scope .pr-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#pr-scope .pr-head{padding:12px 16px;background:var(--surface);border-bottom:1px solid var(--line);gap:10px}
+#pr-scope .pr-logo{background:var(--accent);color:var(--on-accent);border-radius:8px;height:32px;width:32px;padding:4px}
+#pr-scope h2{line-height:1.2;font-family:inherit;font-size:17px;letter-spacing:-.45px;font-weight:600;color:var(--ink);margin:0}
+#pr-scope .pr-tag{color:var(--accent);font-weight:550;font-size:12px;background:var(--soft);border-radius:5px;padding:4px 8px}
+#pr-scope .pr-fill{flex:1}
+#pr-scope .pr-muted{font-size:12px;color:var(--muted)}
+#pr-scope .pr-main{padding:0 14px 0;display:grid;grid-template-columns:1.34fr 1fr;gap:16px}
+#pr-scope .pr-main>section{min-width:0}
+#pr-scope .pr-tools{min-height:50px;gap:6px}
+#pr-scope .pr-tools strong{font-weight:600;font-size:13px}
+#pr-scope #pr-target {font-size:12px;min-height:28px;padding:4px 7px}
+#pr-scope #pr-target-note {display:block;margin:-2px 0 7px;line-height:1.45;color:var(--accent)}
+#pr-scope .pr-tools .pr-nav{min-width:30px;min-height:30px;padding:4px}
+#pr-scope .pr-pair{display:inline-flex;align-items:center;gap:0}
+#pr-scope .pr-pair button{min-height:30px;padding:5px 8px;font-size:12px}
+#pr-scope .pr-pair button:first-child{border-radius:7px 0 0 7px}
+#pr-scope .pr-pair button:last-child{border-radius:0 7px 7px 0;margin-left:-1px}
+#pr-scope .pr-pair:has(#pr-denoised:not([hidden])) #pr-low {border-radius:0;margin-left:-1px}
+#pr-scope #pr-low:has(+ [hidden]) {border-radius:0 7px 7px 0;margin-left:-1px}
+#pr-scope svg{display:block;flex:none}
+#pr-scope .pr-view{width:100%;aspect-ratio:5/4;position:relative;background:#7e8388;border-radius:8px;overflow:hidden}
+#pr-scope canvas{display:block;width:100%;height:auto;max-width:100%}
+#pr-scope #pr-field{touch-action:none;cursor:crosshair}
+#pr-scope .pr-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+#pr-scope .pr-cell{position:relative;width:100%;padding:0;aspect-ratio:1;min-height:0;display:block;border:0;border-radius:6px;background:#a7a9a9;overflow:hidden}
+#pr-scope .pr-cell:after{content:"";position:absolute;inset:0;border-radius:6px;box-shadow:inset 0 0 0 1px #161e291f;pointer-events:none}
+#pr-scope .pr-cell:hover:after{box-shadow:inset 0 0 0 2px var(--cyan)}
+#pr-scope .pr-cell[aria-current=true]:after{box-shadow:inset 0 0 0 3px var(--yellow),inset 0 0 0 4px #513b18}
+#pr-scope .pr-cell canvas{aspect-ratio:1}
+#pr-scope .pr-state{position:absolute;bottom:5px;left:5px;font-size:14px;font-weight:700;color:#fff;border-radius:20px;min-width:20px;line-height:20px}
+#pr-scope .pr-cell[aria-current=true] .pr-corner{background:var(--yellow);color:#3c350d}
+#pr-scope .pr-corner{position:absolute;top:5px;left:5px;background:#0c161fc4;color:#fff;font-size:11px;line-height:16px;padding:0 4px;border-radius:3px}
+#pr-scope .pr-focus{display:grid;grid-template-columns:1fr 1fr 1.52fr;align-items:center;gap:7px;padding-top:10px;margin-top:10px;border-top:1px solid var(--line)}
+#pr-scope .pr-loupe{position:relative;border-radius:6px;overflow:hidden}
+#pr-scope button.pr-loupe{display:block;width:100%;padding:0;border:0;cursor:crosshair}
+#pr-scope .pr-loupe span{position:absolute;left:0;bottom:0;padding:2px 5px;background:#08151fd4;color:#fafcff;font-size:11px;border-top-right-radius:4px;pointer-events:none}
+#pr-scope .pr-info{padding-left:5px;display:flex;flex-direction:column;gap:3px;align-items:start;min-width:0}
+#pr-scope .pr-info strong{font-size:14px;font-weight:600}
+#pr-scope #pr-sim{margin-top:5px;font-size:12px}
+#pr-scope .pr-actions{border-top:1px solid var(--line);padding:12px 14px;background:var(--surface);gap:8px}
+#pr-scope .pr-actions button{flex:1;font-weight:600;border-color:var(--line);font-size:14px;min-height:40px}
+#pr-scope .pr-actions #pr-keep{color:var(--green);background:color-mix(in srgb,var(--green) 8%,var(--surface));border-color:color-mix(in srgb,var(--green) 30%,var(--line))}
+#pr-scope #pr-junk{color:var(--red)}
+#pr-scope #pr-overlap{color:var(--amber)}
+#pr-scope #pr-keep:hover,#pr-scope #pr-junk:hover,#pr-scope #pr-overlap:hover{border-color:currentColor;background:color-mix(in srgb,currentColor 13%,var(--surface))}
+#pr-scope kbd{font:500 11px/1.45 ui-monospace,monospace;border-radius:4px;min-width:18px;padding:1px 4px;border:1px solid var(--line);color:var(--muted);background:var(--surface);margin-left:5px;box-shadow:0 1px 0 var(--line)}
+#pr-scope .pr-foot{font-size:12px;line-height:1.4;color:var(--muted);padding:10px 14px 12px;justify-content:space-between}
+#pr-scope .pr-foot b{font-weight:500;color:var(--ink)}
+#pr-scope .pr-foot span{display:flex;align-items:center;gap:5px}
+#pr-scope .pr-legend{display:flex;align-items:center;justify-content:space-between;margin:10px 0 0;gap:6px;flex-wrap:wrap}
+#pr-scope .pr-legitem{display:flex;align-items:center;gap:5px;color:var(--muted);font-size:12px}
+#pr-scope .pr-r{width:12px;height:12px;background:transparent;border-radius:50%;border:2px solid var(--cyan)}
+#pr-scope .pr-y{width:11px;height:11px;border:2px solid var(--yellow)}
+#pr-scope [hidden]{display:none!important}
+#pr-scope .pr-compare {display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:8px 14px;border-bottom:1px solid var(--line)}
+#pr-scope #pr-summary {color:var(--muted);font-size:13px}
+#pr-scope #pr-timing {font-size:12px;white-space:nowrap}
+#pr-scope #pr-mode {color:var(--accent);font-size:12px;padding-left:6px}
+#pr-scope #pr-mode[data-held=true] {color:var(--amber)}
+#pr-scope #pr-version {font-size:12px;letter-spacing:.2px;color:var(--muted)}
+#pr-scope .pr-info {font-size:13px}
+#pr-scope .pr-info .metric {display:flex;width:100%;max-width:144px;justify-content:space-between;color:var(--muted)}
+#pr-scope output {color:var(--ink);font-weight:600}
+#pr-scope #pr-status {font-size:12px;color:var(--muted);margin-left:5px}
+#pr-scope #pr-sim {margin-top:4px}
+#pr-scope #pr-field[data-readonly=true] {cursor:pointer}
+#pr-scope button.pr-loupe:disabled {opacity:1;cursor:default}
+#pr-scope .pr-grid {position:relative}
+#pr-empty {position:absolute;inset:0;display:grid;place-items:center;color:var(--muted)}
+#pr-notice {text-align:center;padding:16px;background:var(--surface);color:var(--ink)}
+#pr-error {color:var(--red)}
+#pr-scope.pr-real {max-width:clamp(940px,calc(222vh - 750px),1560px)}
+#pr-scope .pr-reference {display:flex;align-items:center;justify-content:space-between;gap:10px 20px;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--inset);font-size:12px}
+#pr-scope .pr-source {display:grid;gap:3px;max-width:100%;min-width:0;color:var(--muted)}
+#pr-scope #pr-reference-name {font-size:13px;color:var(--ink);overflow-wrap:anywhere}
+#pr-scope .pr-source em {color:#f5c684;font-style:normal}
+#pr-scope .pr-table {flex:1 1 510px;max-width:890px;overflow-x:auto}
+#pr-scope table {border-collapse:collapse;white-space:nowrap;width:100%;text-align:right}
+#pr-scope th,#pr-scope td {font-size:13px;padding:3px 6px;font-weight:500}
+#pr-scope th:first-child {text-align:left}
+#pr-scope thead th {color:var(--muted);font-size:12px;font-weight:400}
+#pr-scope #pr-pooled {color:var(--accent);border-block:1px solid var(--line)}
+#pr-scope #pr-pooled td,#pr-scope #pr-pooled th {font-weight:650}
+#pr-scope #pr-baseline {color:var(--muted)}
+#pr-scope #pr-delta {color:var(--accent);font-weight:550}
+#pr-scope #pr-learning {
+  display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:9px 14px;
+  background:var(--inset);border-bottom:1px solid var(--line);font-size:13px;
+}
+#pr-learning .pr-training-text {display:grid;gap:3px;flex:1 1 380px}
+#pr-learning .pr-training-title {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#pr-learning #pr-checkpoint {padding:2px 7px;background:var(--soft);color:var(--accent);border-radius:4px;font-weight:600}
+#pr-learning #pr-learning-status {color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+#pr-learning #pr-learning-status[data-error=true] {color:var(--red)}
+#pr-learning #pr-learning-counts {font-size:12px}
+#pr-learning #pr-strong-status {font-size:12px;color:var(--accent);line-height:1.4}
+#pr-learning #pr-refine {background:var(--accent);color:var(--on-accent);border-color:var(--accent);font-weight:650;min-width:122px}
+#pr-learning #pr-refine:enabled:hover {background:var(--accent-hover)}
+#pr-learning #pr-refine[aria-busy=true] {opacity:1}
+#pr-learning #pr-refine[aria-busy=true]::before {
+  content:"";width:12px;height:12px;border:2px solid currentColor;border-right-color:transparent;
+  border-radius:50%;animation:pr-spin .9s linear infinite;
+}
+#pr-scope.pr-sample #pr-tag {overflow-wrap:anywhere;max-width:100%}
+#pr-sample-home {color:var(--accent);font-size:13px;font-weight:600;text-decoration:none;padding:7px 10px;border:1px solid var(--accent);border-radius:7px}
+#pr-sample-home:is(:hover,:focus-visible) {background:var(--soft);text-decoration:underline}
+#pr-scope.pr-sample .pr-logo {display:none}
+#pr-sample-details {color:var(--muted);font-size:12px}
+#pr-scope.pr-sample #pr-empty {text-align:center;padding:18px;line-height:1.5;border:1px dashed var(--line);border-radius:8px}
+#pr-scope.pr-sample #pr-learning-status {line-height:1.45}
+#pr-scope.pr-sample .pr-state[data-seed=true] {background:#604199;padding:0 5px;font-size:11px}
+#pr-scope #pr-downloads {display:flex;align-items:center;gap:8px;padding:9px 14px;border-top:1px solid var(--line);flex-wrap:wrap;font-size:12px}
+#pr-scope #pr-downloads .pr-source {flex:1 1 300px}
+#pr-scope #pr-downloads strong {color:var(--ink)}
+#pr-scope #pr-downloads button[data-preferred=true] {color:var(--accent);border-color:var(--accent)}
+#pr-scope #pr-downloads button {white-space:normal;min-height:36px}
+#pr-scope #pr-download-status {color:var(--accent)}
+#pr-scope #pr-download-status[data-error=true] {color:var(--red)}
+@keyframes pr-spin {to {transform:rotate(1turn)}}
+@media (prefers-reduced-motion:reduce) {
+  #pr-learning #pr-refine[aria-busy=true]::before {animation:none}
+}
+#pr-scope #pr-jump {font-size:13px;padding:4px;min-height:30px;max-width:120px;cursor:pointer}
+#pr-scope #pr-refs {font-size:12px;padding:5px 8px;min-height:30px}
+#pr-scope #pr-cutoff-control {display:flex;align-items:center;gap:6px;font-size:12px}
+#pr-scope #pr-cutoff {width:clamp(108px,13vw,194px);height:26px;accent-color:var(--accent);cursor:pointer;margin:0}
+#pr-scope #pr-cutoff-value {font-size:14px;font-weight:650;min-width:32px}
+#pr-scope #pr-model-buttons {display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+#pr-scope #pr-model-buttons button,#pr-scope #pr-next-change,#pr-scope #pr-apply {font-size:12px;padding:5px 8px;min-height:30px}
+#pr-scope #pr-next-change {color:var(--accent)}
+#pr-scope #pr-apply {color:var(--amber)}
+#pr-scope #pr-equal-wrap {display:flex;align-items:center;gap:4px;cursor:pointer;font-size:12px}
+#pr-scope #pr-equal {accent-color:var(--accent);margin:0}
+#pr-scope .pr-changes {display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 14px;background:var(--inset);border-bottom:1px solid var(--line);font-size:12px}
+#pr-scope #pr-gained {color:#b3ff7d}
+#pr-scope #pr-lost {color:#ffa7b8}
+#pr-scope .pr-compare {gap:8px}
+#pr-scope #pr-model-buttons:not([hidden]) ~ #pr-summary {font-size:12px}
+#pr-scope #pr-cutoff:disabled {opacity:.7;cursor:default}
+#pr-scope #pr-name {margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#pr-scope .pr-key {display:inline-flex;align-items:center;gap:5px;color:var(--ink)}
+#pr-scope #pr-keys {display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:12px}
+#pr-scope .pr-key i {height:12px;width:12px;border:2px solid var(--key);border-radius:50%}
+#pr-scope .pr-key .pr-extra {border-style:dashed}
+#pr-scope .pr-key .pr-miss {border:0;border-radius:0;background:linear-gradient(var(--key),var(--key)) center/100% 2px no-repeat,linear-gradient(var(--key),var(--key)) center/2px 100% no-repeat}
+#pr-scope #pr-agreement {color:var(--muted);font-size:12px}
+#pr-scope .pr-cell[data-match]::before {content:"";position:absolute;right:6px;top:6px;width:8px;height:8px;border-radius:50%;border:1px solid #111b;box-shadow:0 0 0 1px #ffffff45;background:var(--key)}
+#pr-scope [data-match="paired"] {--key:#73f6dd}
+#pr-scope [data-match="extra"] {--key:#ffc569}
+#pr-scope [data-match="missed"] {--key:#ff8edb}
+@container pr (min-width:851px){
+ #pr-scope.pr-real .pr-main {grid-template-columns:var(--field-column) 1fr}
+}
+@container pr (max-width:950px){
+ #pr-scope .pr-reference {gap:4px;padding:6px 10px}
+ #pr-scope.pr-real .pr-tools {row-gap:4px;padding-block:6px}
+ #pr-scope #pr-jump {font-size:12px;max-width:100px}
+}
+@container pr (max-width:866px){
+ #pr-scope .pr-source {display:flex;gap:6px 12px;flex-wrap:wrap;align-items:center}
+}
+@container pr (max-width:732px){
+ #pr-scope.pr-real .pr-legend {display:flex}
+ #pr-scope #pr-keys {gap:5px}
+ #pr-scope .pr-reference :is(th,td) {font-size:11px;padding:3px}
+ #pr-scope #pr-learning {padding:8px 10px;gap:6px}
+ #pr-scope #pr-learning button {flex:1;font-size:12px}
+ #pr-scope #pr-downloads {padding:9px 10px;gap:6px}
+ #pr-scope #pr-downloads button {flex:1 1 120px}
+ #pr-scope #pr-downloads .pr-source {flex-basis:100%;display:grid;gap:3px}
+}
+@container pr (max-width:950px){
+ #pr-scope .pr-head {padding:8px 12px;gap:6px}
+ #pr-scope .pr-compare {gap:8px;padding-inline:10px}
+ #pr-scope .pr-info {font-size:12px}
+ #pr-scope #pr-mode {padding-left:0}
+ #pr-scope #pr-status {display:block;margin-left:0}
+}
+@container pr (max-width:850px){
+ #pr-scope .pr-main{padding:0 10px;gap:12px;grid-template-columns:1.27fr 1fr}
+ #pr-scope .pr-grid{gap:5px}
+ #pr-scope .pr-info{gap:1px;padding-left:1px}
+ #pr-scope .pr-info strong{font-size:13px}
+ #pr-scope .pr-focus{gap:5px;padding-top:7px;margin-top:7px}
+ #pr-scope .pr-tools{min-height:48px;gap:4px}
+ #pr-scope #pr-sim{margin-top:3px;font-size:12px;min-height:26px;padding:4px 6px}
+ #pr-scope .pr-legend{margin-top:7px}
+ #pr-scope .pr-foot{font-size:11.5px}
+}
+@container pr (max-width:805px){
+ #pr-scope .pr-head .pr-wide {display:none}
+ #pr-scope .pr-compare {gap:5px}
+ #pr-scope #pr-summary {order:3;width:100%;font-size:12px}
+ #pr-scope #pr-mode {font-size:11px}
+}
+@container pr (max-width:732px){
+ #pr-scope .pr-main{display:block;padding:0 10px}
+ #pr-scope .pr-tools{min-height:46px}
+ #pr-scope .pr-head{padding:10px;gap:7px}
+ #pr-scope .pr-grid{grid-template-columns:repeat(6,minmax(0,1fr))}
+ #pr-scope .pr-focus{grid-template-columns:1fr 1fr 1.65fr;max-width:500px;margin-inline:auto}
+ #pr-scope .pr-actions{padding:9px;gap:5px}
+ #pr-scope .pr-actions button{padding:6px;font-size:13px;gap:4px}
+ #pr-scope kbd,#pr-scope .pr-legend{display:none}
+ #pr-scope .pr-foot{padding:9px 10px;gap:4px}
+}
+@container pr (max-width:465px){
+ #pr-scope .pr-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+ #pr-scope .pr-actions{display:grid;grid-template-columns:1fr 1fr}
+ #pr-scope .pr-logo{width:26px;height:26px}
+ #pr-scope .pr-tag{font-size:11px;padding:3px 6px}
+ #pr-scope h2{font-size:15px}
+ #pr-scope .pr-head{justify-content:space-between}
+ #pr-scope .pr-wide,#pr-scope .pr-head .pr-fill{display:none}
+ #pr-scope #pr-version {order:4;width:100%}
+ #pr-scope .pr-pair button{padding:4px 6px}
+ #pr-scope .pr-tools strong{font-size:12px}
+ #pr-scope .pr-tools{gap:4px}
+ #pr-scope .pr-head button{padding:4px 6px;min-height:28px}
+ #pr-scope .pr-foot span{flex-wrap:wrap}
+ #pr-scope .pr-loupe span{font-size:10px}
+}
+@container pr (max-width:365px){
+ #pr-scope .pr-logo{display:none}
+ #pr-scope .pr-head{padding:9px 6px;gap:4px}
+ #pr-scope #pr-count{font-size:11px}
+ #pr-scope .pr-head button{padding:4px}
+}
+@media (pointer:coarse){#pr-scope .pr-tools button,#pr-scope .pr-actions button{min-height:42px}#pr-scope .pr-tools .pr-nav{min-width:38px}#pr-scope kbd{display:none}}
+@media (max-height:940px) and (min-width:960px){
+ #pr-scope.pr-real .pr-head {padding:7px 12px}
+ #pr-scope.pr-real .pr-reference,#pr-scope.pr-real .pr-compare {padding:5px 12px}
+ #pr-scope.pr-real .pr-tools {min-height:42px}
+ #pr-scope.pr-real .pr-foot {padding:6px 14px}
+ #pr-scope.pr-real .pr-actions {padding:7px 14px}
+ #pr-scope.pr-real .pr-legend {margin-top:6px}
+}
+.source-links{font-size:12px}.source-links a{white-space:nowrap;color:inherit;text-decoration:underline;text-underline-offset:3px}
+</style>
+</head>
+<body>
+<div id="pr-notice" role="status">
+ <span id="pr-loading">Loading model predictions and micrographs…</span>
+ <span id="pr-error"></span>
+ <button id="pr-reload" hidden>Reload</button>
+</div>
+<div id="pr-scope" aria-label="Particle review" hidden>
+<header class="pr-head">
+ <a id="pr-sample-home" href="/" hidden><span aria-hidden="true">←</span> Sample &amp; batch runs</a>
+ <svg class="pr-logo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="7.8"/><path d="M12 0v7m0 10v7M0 12h7m10 0h7"/><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/></svg>
+ <h2>Particle review</h2><span class="pr-tag" id="pr-tag">Synthetic</span>
+ <span id="pr-sample-details" hidden></span>
+ <span id="pr-version"></span>
+ <div class="pr-fill"></div>
+ <span class="pr-muted" id="pr-count" aria-live="polite">0 reviewed</span>
+ <button type="button" id="pr-undo" title="Undo (Z)" disabled aria-label="Undo last edit" aria-keyshortcuts="Z"><svg width="15" height="15" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3 2 8l5 5M3 8h10a4.5 4.5 0 0 1 0 9h-3"/></svg><span class="pr-wide">Undo</span></button>
+ <button type="button" id="pr-redo" title="Redo (Y)" disabled aria-label="Redo last edit" aria-keyshortcuts="Y"><svg width="15" height="15" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m13 3 5 5-5 5M17 8H7a4.5 4.5 0 0 0 0 9h3"/></svg><span class="pr-wide">Redo</span></button>
+</header>
+<section class="pr-reference" id="pr-reference" aria-label="Comparison with incomplete reference picks" hidden>
+  <div class="pr-source">
+    <strong id="pr-reference-name"></strong>
+    <span id="pr-calibration"></span>
+    <span id="pr-delta" hidden></span>
+    <span id="pr-budget" hidden title="Top-ranked held-out predictions at a fixed count from the seed at 0.70. Changing the score cutoff does not change this comparison."></span>
+    <em>References are incomplete. Unmatched picks need review.</em>
+    <em id="pr-adjusted" hidden>Counts include manual edits to the displayed picks.</em>
+  </div>
+  <div class="pr-table">
+    <table aria-label="Reference matching by field and across held-out fields">
+      <thead><tr><th>Field</th><th>Picks</th><th>Refs</th><th>Pairs</th>
+        <th title="Pairs divided by picks">Picks matched</th><th title="Pairs divided by references">Refs found</th>
+        <th title="Median and 95th percentile distance between paired centres">Median / p95 (Å)</th>
+      </tr></thead>
+      <tbody>
+        <tr id="pr-baseline" hidden><th scope="row">Seed</th><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+        <tr id="pr-pooled"><th scope="row">Held out</th><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+        <tr id="pr-individual"><th scope="row">This field</th><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+<section id="pr-learning" aria-label="Live training" hidden>
+  <div class="pr-training-text">
+    <div class="pr-training-title">
+      <strong id="pr-training-range"></strong>
+      <span id="pr-checkpoint"></span>
+      <span id="pr-learning-counts"></span>
+    </div>
+    <span id="pr-learning-status" role="status" aria-live="polite"></span>
+    <span id="pr-strong-status" role="status" aria-live="polite" hidden></span>
+  </div>
+  <button type="button" id="pr-strong" aria-pressed="false" hidden
+    title="Use explicit Junk marks on training fields to lower scores for similar false positives. Keep and Overlap protect target examples. Also applies to new batch runs.">Strong corrections</button>
+  <button type="button" id="pr-unreviewed" title="Go to the next unreviewed training pick. Held-out fields are skipped.">Next unreviewed</button>
+  <button type="button" id="pr-refine" aria-busy="false" disabled title="Train the encoder on your corrections in the background">Refine model</button>
+</section>
+<div class="pr-compare">
+  <span id="pr-model-buttons" hidden>
+    <span class="pr-pair" role="group" aria-label="Review with manual labels">
+      <button id="pr-last" aria-pressed="false" title="Show the review before the last edit">Last edit</button>
+      <button id="pr-review" aria-pressed="true" title="Resume editing with your saved marks">Review</button>
+    </span>
+  </span>
+  <span id="pr-compare-pair" class="pr-pair" role="group" aria-label="Compare last edit">
+    <button id="pr-before" aria-pressed="false" disabled>Before</button>
+    <button id="pr-after" aria-pressed="true">After</button>
+  </span>
+  <span id="pr-summary" aria-live="polite"></span>
+  <span class="pr-fill"></span>
+  <span id="pr-timing" class="pr-muted" title="Time from action to the second animation frame after drawing"></span>
+  <label id="pr-cutoff-control" hidden>Score cutoff
+    <input id="pr-cutoff" type="range" aria-label="Score cutoff" min="0.30" max="0.99" step="0.01" value="0.70">
+    <output id="pr-cutoff-value" for="pr-cutoff">0.70</output>
+  </label>
+</div>
+<div class="pr-changes" id="pr-changes" hidden>
+  <label id="pr-equal-wrap" title="For each field, take as many top model peaks as the seed finds at the slider cutoff.">
+    <input id="pr-equal" type="checkbox"> Equal picks per field
+  </label>
+  <span id="pr-gained"></span><span id="pr-lost"></span>
+  <button id="pr-next-change" type="button">Next change</button>
+  <span id="pr-change-detail" class="pr-muted" aria-live="polite"></span>
+  <div class="pr-fill"></div>
+  <button id="pr-apply" hidden type="button">Apply cutoff to review</button>
+</div>
+<div class="pr-main">
+ <section aria-label="Micrograph">
+  <div class="pr-tools">
+   <button type="button" class="pr-nav" id="pr-prev" aria-label="Previous micrograph"><svg width="16" height="16" viewBox="0 0 20 20"><path d="m13 4-6 6 6 6" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" fill="none"/></svg></button>
+   <strong id="pr-default-num"><span class="pr-wide">Micrograph </span><span id="pr-num">1 / 3</span></strong>
+   <select id="pr-jump" aria-label="Choose micrograph" hidden></select>
+   <button type="button" class="pr-nav" id="pr-next" aria-label="Next micrograph"><svg width="16" height="16" viewBox="0 0 20 20"><path d="m7 4 6 6-6 6" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" fill="none"/></svg></button>
+   <span id="pr-mode"></span>
+   <div class="pr-fill"></div>
+   <span class="pr-pair"><button id="pr-raw" type="button" aria-pressed="false">Raw</button><button id="pr-low" type="button" aria-pressed="true">Low-pass</button><button id="pr-denoised" type="button" aria-pressed="false" hidden title="Show registered CryoSPARC denoised pixels. Display only.">Denoised</button></span>
+   <button id="pr-refs" type="button" aria-pressed="true" title="Compare picks to reference locations (R)" hidden>Reference</button>
+   <button id="pr-eye" type="button" class="pr-nav" aria-label="Show pick overlays" aria-pressed="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 12Q12-3 22 12 12 27 2 12Z"/><circle cx="12" cy="12" r="3.2"/><path id="pr-off" d="M3 3 21 21" style="display:none"/></svg></button>
+  </div>
+  <div class="pr-view"><canvas id="pr-field" width="1280" height="1024" role="img" aria-label="Simulated micrograph with selectable particle locations"></canvas></div>
+  <div class="pr-legend">
+   <span id="pr-keys" hidden>
+    <span class="pr-key" data-match="paired" title="Solid rings mark paired picks. Crosses show reference centres."><i></i><span id="pr-paired"></span></span>
+    <span class="pr-key" data-match="extra" title="Predictions without a matching reference"><i class="pr-extra"></i><span id="pr-extra"></span></span>
+    <span class="pr-key" data-match="missed" title="References without a matching prediction"><i class="pr-miss"></i><span id="pr-missed"></span></span>
+   </span>
+   <span id="pr-proposed" class="pr-legitem"><i class="pr-r"></i>Proposed</span>
+   <span class="pr-legitem"><i class="pr-y"></i>Selected</span><div class="pr-fill"></div><span class="pr-muted" id="pr-xy"></span>
+  </div>
+  <div id="pr-name" class="pr-muted" hidden></div>
+ </section>
+ <section aria-label="Boxed picks">
+  <div class="pr-tools"><strong id="pr-heading">Boxed picks</strong><div class="pr-fill"></div>
+   <button type="button" id="pr-target" aria-pressed="false" hidden
+     title="Order this field’s unreviewed predictions by similarity to marked training targets. Gallery only. Scores, cutoff and batch picks stay unchanged.">Target similarity</button>
+   <span class="pr-muted" id="pr-page"></span>
+   <button type="button" class="pr-nav" id="pr-back" aria-label="Previous page of picks"><svg width="16" height="16" viewBox="0 0 20 20"><path d="m13 4-6 6 6 6" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" fill="none"/></svg></button>
+   <button type="button" class="pr-nav" id="pr-forward" aria-label="Next page of picks"><svg width="16" height="16" viewBox="0 0 20 20"><path d="m7 4 6 6-6 6" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" fill="none"/></svg></button>
+  </div>
+  <span id="pr-target-note" role="status" class="pr-muted" hidden></span>
+  <div class="pr-grid" id="pr-grid"><span id="pr-empty" hidden>No picks in this field</span></div>
+  <div class="pr-focus">
+   <button type="button" class="pr-loupe" id="pr-lr" title="Click the new centre in this enlarged raw crop" aria-label="Recenter on raw crop"><canvas width="208" height="208"></canvas><span id="pr-raw-label">Raw</span></button>
+   <button type="button" class="pr-loupe" id="pr-lf" title="Click the new centre in this enlarged low-pass crop" aria-label="Recenter on low-pass crop"><canvas width="208" height="208"></canvas><span id="pr-crop-label">Low-pass</span></button>
+   <div class="pr-info" aria-live="polite"><div><strong id="pr-id"></strong><span id="pr-status"></span></div>
+    <div class="metric" id="pr-centre-row" title="Centre heatmap score at the peak. Reviewed locations use the nearest grid cell.">Centre <output id="pr-score"></output></div>
+    <div class="metric" id="pr-isolation-row" title="Higher scores indicate better isolation. Reviewed locations use the nearest grid cell.">Isolation <output id="pr-isolation"></output></div>
+    <div id="pr-agreement" hidden></div>
+    <button type="button" id="pr-sim" title="Sort this field by low-pass radial similarity. Labels stay unchanged." aria-pressed="false">Find similar</button></div>
+  </div>
+ </section>
+</div>
+<div class="pr-foot"><span id="pr-hint">Click to add a pick · Drag to recenter</span><span class="source-links">© Live Picker contributors · No warranty · <a href="/license" target="_blank" rel="noopener">AGPL-3.0</a> · <a href="/source.zip" download="live-picker-source.zip">Download source</a></span><span id="pr-completed"></span></div>
+<div class="pr-actions">
+ <button id="pr-keep" type="button" aria-keyshortcuts="A"><svg width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m3 10 5 5 9-10"/></svg>Keep<kbd>A</kbd></button>
+ <button id="pr-junk" type="button" aria-keyshortcuts="X"><svg width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m4 4 12 12m0-12L4 16"/></svg>Junk<kbd>X</kbd></button>
+ <button id="pr-overlap" title="Mark a genuine particle that is poorly isolated" type="button" aria-keyshortcuts="O"><svg width="19" height="19" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="8" cy="11" r="6.5"/><circle cx="14" cy="11" r="6.5"/></svg>Overlap<kbd>O</kbd></button>
+ <button id="pr-skip" title="Move to the next unreviewed pick without labelling this one" type="button" aria-keyshortcuts="S"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="m4 4 9 6-9 6ZM16 4v12"/></svg>Skip<kbd>S</kbd></button>
+</div>
+<section id="pr-downloads" aria-label="Download local picks" hidden>
+ <div class="pr-source">
+  <strong>Local JSON downloads only</strong>
+  <span id="pr-download-note">All fields · Includes manual additions and Keep. Excludes Junk and Overlap.</span>
+  <span id="pr-download-status" role="status" aria-live="polite" hidden></span>
+ </div>
+ <button type="button" id="pr-download-reviewed">Download approved</button>
+ <button type="button" id="pr-download-threshold">Approved + unreviewed</button>
+</section>
+</div>
+<script>
+(() => {
+'use strict';
+// The worker owns model versions and human labels. Browser state is view-only,
+// except for a pending pointer drag that is submitted on release.
+const get = name => document.getElementById('pr-' + name);
+const text = (name, value) => {
+  const el = get(name);
+  if (el.textContent !== value) el.textContent = value;
+};
+const root = get('scope'), field = get('field'), ctx = field.getContext('2d');
+const PAGE = 12;
+let W = field.width, H = field.height, scale = 1, offsets;
+const labels = [null, 'keep', 'junk', 'overlap'];
+const colors = ['#79fcfb','#66ffb1','#ff6671','#ffb44b','#cfb5ff'];
+const symbols = ['', '✓', '×', '⧉', 'S'], statuses = ['Unreviewed', 'Kept', 'Junk', 'Overlap', 'Unconfirmed seed'];
+const index = p => p.preloaded ? 4 : Math.max(0, labels.indexOf(p.label));
+const unreviewed = p => p.preloaded || !p.label;
+const clamp = (n, max) => Math.max(0, Math.min(max, n));
+const pad = n => String(n).padStart(2, '0');
+const value = n => Number.isFinite(n) ? n.toFixed(3) : '—';
+
+let state, images, m = 0, sel = 0, hover = -1, order = [], similar = -1;
+let targetScores = null, ranking = false;
+const displayedImage = d => plane === 'denoised' ? d.denoised : plane === 'low' ? d.low : d.raw;
+let before = false, plane = 'low', overlay = true, drag = null, pending = false;
+let refining = false, trainingError = null;
+let lastChange = null, missing = null;
+let previousReal, showRefs = true, matching, pairs = new Map(), extras = new Set();
+// 'before' keeps the historical review. The two model views share one
+// versioned response, so switching sides never recomputes the network.
+let side = '', frame = null, previewReal = null, targetCutoff = null;
+let previewTicket = 0, previewRunning = false, previewJob = null;
+let changeIndex = -1, reviewAnchor = null;
+const currentReal = () => previewReal || (before ? previousReal : state.real);
+const showMatching = () => !!matching && showRefs && overlay;
+const marker = {paired:'#73f6dd', extra:'#ffc569', missed:'#ff8edb'};
+const matchType = i => pairs.has(i) ? 'paired' : extras.has(i) ? 'extra' : null;
+const cells = [], remembered = [];
+const fields = () => frame ? frame[side || 'review'].fields : before ? state.previous : state.fields;
+const pts = () => fields()[m];
+const point = i => drag && drag.i === i ? drag.preview : pts()[i];
+const current = () => missing || point(sel);
+const learning = () => state.real?.learning;
+const sampleInfo = () => state?.real?.sample;
+const frozenName = () => sampleInfo()?.encoder === 'dinov2' ? 'DINOv2 ViT-S/14'
+  : sampleInfo()?.encoder === 'dinov3' ? 'DINOv3 ConvNeXt-Tiny' : '';
+const hasRefs = () => !sampleInfo() || !!sampleInfo().has_refs;
+const needsFit = () => !!sampleInfo() && !sampleInfo().trained;
+const canFit = () => (!sampleInfo() || sampleInfo().seeds >= sampleInfo().minimum)
+  && (needsFit() || learning().pending >= 1);
+const teaches = i => learning() ? learning().training_fields.includes(i) : i === 0;
+const editable = () => !pending && !refining && !before && !drag && !side && targetCutoff == null;
+window.pickerReady = false;
+
+async function request(url, body) {
+  const res = await fetch(url, body ? {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body)
+  } : {cache:'no-store'});
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}));
+    throw new Error(detail.error || 'Picker server returned HTTP ' + res.status);
+  }
+  return res.json();
+}
+
+function showError(error) {
+  get('notice').hidden = false;
+  get('loading').hidden = true;
+  text('error', error.message);
+  get('reload').hidden = false;
+}
+
+async function image(i, plane) {
+  const im = new Image();
+  const url = plane === 'denoised' ? state.denoised[i] : state.real ? state.real.images[i][plane === 'raw' ? 'raw' : 'low']
+                      : '/simulation/s' + (i+1) + '-' + plane + '.jpg';
+  if (sampleInfo() && (typeof url !== 'string' || new URL(url,location.href).origin !== location.origin)) {
+    throw new Error('Missing or non-local sample image');
+  }
+  im.src = url;
+  await im.decode();
+  if (im.naturalWidth !== W || im.naturalHeight !== H) throw new Error('Unexpected micrograph dimensions');
+  return im;
+}
+
+// Bound the real-image working set to this field and its two neighbours.
+// Share any ongoing prefetch with a navigation or undo request.
+const loading = new Map();
+async function loadField(i) {
+  if (images?.[i]) return images[i];
+  if (!loading.has(i)) {
+    loading.set(i, Promise.all([image(i, 'raw'), image(i, 'filtered'), state.denoised ? image(i,'denoised') : null])
+      .then(([raw,low,denoised]) => ({raw, low, denoised, descriptors:new Map()}))
+      .finally(() => loading.delete(i)));
+  }
+  return loading.get(i);
+}
+
+function prefetch() {
+  if (!state.real) return;
+  images.forEach((_, i) => { if (Math.abs(m-i) > 1) delete images[i]; });
+  for (const i of [m+1,m-1]) {
+    if (images[i] || !state.fields[i]) continue;
+    loadField(i).then(d => {
+      if (Math.abs(m-i) <= 1) images[i] = d;
+    }).catch(() => {}); // A direct request retries and reports failures.
+  }
+}
+
+function configureReal(real) {
+  const sample = sampleInfo();
+  W = field.width = real.width;
+  H = field.height = real.height;
+  scale = real.radius / 36;
+  field.parentElement.style.aspectRatio = W + ' / ' + H;
+  field.setAttribute('aria-label', sample ? 'Micrograph · Click to mark centres or drag to recenter'
+                                         : 'Micrograph with model picks and reference locations');
+  root.classList.add('pr-real');
+  root.style.setProperty('--field-column', Math.max(.9, Math.min(1.8, W/H*1.03)) + 'fr');
+  text('tag',real.title || 'Local sample');
+  document.title = (real.title || 'Local sample') + ' · Particle review';
+  text('reference-name',(real.reference ? real.reference + ' reference picks' : 'Reference picks')
+    + (real.negative_source ? ' · ' + real.negative_source + ' junk negatives' : ''));
+  if (Number.isFinite(real.match_radius_px)) {
+    get('calibration').title = 'Matching tolerance on this grid is ' + real.match_radius_px.toFixed(2) + ' px';
+  }
+  get('raw').title = 'Binned micrograph with local background removed for display';
+  get('low').title = 'Low-pass preview with local background removed for display';
+  get('denoised').hidden = !state.denoised;
+  if (state.denoised && (state.input_denoised || sample?.input === 'denoised' ||
+      new URLSearchParams(location.search).get('image') === 'denoised')) plane='denoised';
+  if (sample) {
+    root.classList.add('pr-sample');
+    get('sample-home').hidden = get('sample-details').hidden = get('downloads').hidden = false;
+    const input = sample.input === 'denoised' ? 'Denoised' : 'Raw';
+    text('sample-details', input + ' input · ' + sample.diameter_A + ' Å diameter · ' + real.psize.toFixed(2) + ' Å/px · '
+      + (frozenName() ? frozenName() + ' (experimental, frozen)' : 'CNN'));
+    get('cutoff').min = frozenName() ? '0.01' : '0.30';
+    get('denoised').title = 'Display denoised image';
+    if (!state.denoised && sample.input === 'denoised') {
+      text('raw','Denoised');
+      text('raw-label','Denoised');
+      get('raw').title = 'Display denoised input';
+      get('lr').title = 'Click the new centre in the denoised crop';
+      get('lr').setAttribute('aria-label','Recenter on denoised crop');
+    }
+  } else if (state.input_denoised) text('tag', real.title + ' · Denoised model');
+  get('default-num').hidden = true;
+  for (const id of ['jump','refs','reference','name','agreement','cutoff-control']) get(id).hidden = false;
+  get('refs').hidden = get('reference').hidden = !hasRefs();
+  real.images.forEach((d,i) => {
+    const option = new Option('Field ' + (i+1) + ' / ' + real.images.length, String(i));
+    option.title = d.name + (learning() ? (teaches(i) ? ' · Training' : ' · Held out') : '');
+    get('jump').add(option);
+  });
+  // Resume at the first unreviewed training field unless the URL names one.
+  const requested = Number(new URLSearchParams(location.search).get('field'))-1;
+  const resume = needsFit() ? learning().training_fields[0]
+    : learning()?.training_fields.find(i => state.fields[i].some(unreviewed));
+  m = state.fields[requested] ? requested
+    : resume ?? learning()?.training_fields[0] ?? Math.min(1,state.fields.length-1);
+  if (learning()) {
+    get('model-buttons').hidden = false;
+    get('compare-pair').setAttribute('aria-label','Model predictions without review labels');
+    text('before','Before · Seed');
+    text('after','After · Model');
+    get('before').title = 'Original predictions without manual marks';
+    get('after').title = 'Current predictions without manual marks';
+    sel = Math.max(0,pts().findIndex(unreviewed));
+    for (const id of ['learning','baseline','delta']) get(id).hidden = false;
+    text('adjusted','The field row includes edits. Held-out totals use model predictions only.');
+    text('training-range','Live training · Fields ' + range(learning().training_fields));
+    get('baseline').title = 'Frozen seed evaluated at this score cutoff on held-out fields only';
+    get('pooled').title = 'Model predictions at this score cutoff on held-out fields only, excluding manual picks';
+    trainingError = learning().error;
+  }
+  previousReal = state.previous_real;
+}
+
+async function start() {
+  try {
+    if (location.protocol === 'file:') throw new Error('Start Live Picker and open its local URL to load predictions.');
+    state = await request('/api/state');
+    if (state.real) {
+      configureReal(state.real);
+      const first = await loadField(m);
+      images = [];
+      images[m] = first;
+    } else {
+      images = await Promise.all(state.fields.map((_, i) => loadField(i)));
+    }
+    offsets = ringOffsets();
+    get('notice').hidden = true;
+    root.hidden = false;
+    sortFrom();
+    paint();
+    prefetch();
+    const params = new URLSearchParams(location.search);
+    if (learning() && !needsFit() && ['before','after'].includes(params.get('view'))) {
+      get('equal').checked = params.get('compare') === 'count';
+      showModel(params.get('view') === 'before' ? 'seed' : 'model');
+    }
+    if (learning()?.busy) refine(true);
+    requestAnimationFrame(() => requestAnimationFrame(() => { window.pickerReady = true; }));
+  } catch (error) {
+    showError(error);
+  }
+}
+
+// Similarity remains an explicit, within-field browser action. Sample ten
+// concentric rings from the displayed low-pass image only when first needed.
+function ringOffsets() {
+  return Array.from({length:10}, (_, r) => Array.from({length:48}, (_, k) => {
+    const theta = Math.PI * k / 24, radius = (4 + 6*r)*scale;
+    return [Math.round(radius*Math.cos(theta)), Math.round(radius*Math.sin(theta))];
+  }));
+}
+const samples = new Uint8Array(48);
+function feature(p) {
+  const d = images[m], key = p.y*W + p.x;
+  if (d.descriptors.has(key)) return d.descriptors.get(key);
+  if (!d.signal) {
+    const canvas = document.createElement('canvas');
+    canvas.width = W; canvas.height = H;
+    const c = canvas.getContext('2d', {willReadFrequently:true});
+    c.drawImage(d.low, 0, 0);
+    const rgba = c.getImageData(0, 0, W, H).data;
+    d.signal = new Uint8Array(W*H);
+    for (let i=0; i<W*H; i++) d.signal[i] = rgba[i*4];
+  }
+  const v = new Int16Array(40);
+  for (let r=0; r<offsets.length; r++) {
+    for (let k=0; k<samples.length; k++) {
+      const [dx,dy] = offsets[r][k];
+      samples[k] = d.signal[clamp(p.y+dy,H-1)*W + clamp(p.x+dx,W-1)];
+    }
+    samples.sort();
+    const i = 4*r;
+    v[i] = samples[4]; v[i+1] = samples[16]; v[i+2] = samples[27]; v[i+3] = samples[42];
+  }
+  // Double the values to retain the half-pixel intensity baseline exactly.
+  const base = v[34] + v[38];
+  for (let k=0; k<v.length; k++) v[k] = 2*v[k] - base;
+  if (d.descriptors.size >= 1024) d.descriptors.delete(d.descriptors.keys().next().value);
+  d.descriptors.set(key, v);
+  return v;
+}
+
+function sortFrom(i=-1) {
+  targetScores = null;
+  order = pts().map((_,j) => j);
+  similar = i;
+  if (i < 0) return;
+  const ref = feature(pts()[i]);
+  const distances = pts().map(p => {
+    const v = feature(p);
+    let sum = 0;
+    for (let k=0; k<v.length; k++) sum += (v[k]-ref[k])**2;
+    return sum;
+  });
+  distances[i] = -1;
+  order.sort((a,b) => distances[a] - distances[b]);
+}
+
+async function sortTargets() {
+  if (!editable() || !sampleInfo()?.target_ready || frame) return;
+  if (targetScores) { sortFrom(); paint(); return; }
+  pending = ranking = true;
+  status();
+  try {
+    const data = await request('/api/preview?mode=target-'+m+'&version='+state.version+'&threshold='+state.real.threshold);
+    if (data.field !== m || data.version !== state.version || data.scores.length !== pts().length)
+      throw new Error('The predictions changed. Refresh and try again.');
+    sortFrom();
+    targetScores = data.scores;
+    order.sort((a,b) => targetScores[a]==null ? Number(targetScores[b]!=null)
+      : targetScores[b]==null ? -1 : targetScores[b]-targetScores[a] || pts()[b].score-pts()[a].score);
+    sel = order[0];
+    hover = -1;
+  } catch (error) {
+    showError(error);
+  } finally {
+    pending = ranking = false;
+    paint();
+  }
+}
+
+function nearest(points, p, radius=16*scale) {
+  if (!p) return -1;
+  let best = radius**2, idx = -1;
+  points.forEach((q,i) => {
+    const d = (p.x-q.x)**2 + (p.y-q.y)**2;
+    if (d < best) { best = d; idx = i; }
+  });
+  return idx;
+}
+
+// Match positions, never array indices. A head update can reorder, add or
+// suppress peaks. The edit's score comparison is independent of auto-advance.
+// Match changes by stable reference index, independently of sorted peak order.
+function changedRefs() {
+  if (!side || !hasRefs() || !frame.seed.matches?.[m] || !frame.model.matches?.[m]) return [];
+  const byRef = key => new Map(frame[key].matches[m].pairs.map(([i,j]) => [j,i]));
+  const a = byRef('seed'), b = byRef('model');
+  const delta = [];
+  for (const j of b.keys()) if (!a.has(j)) delta.push({j,model:b.get(j),gain:true});
+  for (const j of a.keys()) if (!b.has(j)) delta.push({j,seed:a.get(j),gain:false});
+  return delta;
+}
+
+function focusChange(index) {
+  const changes = changedRefs();
+  if (!changes.length) { changeIndex = -1; return; }
+  changeIndex = index % changes.length;
+  const change = changes[changeIndex];
+  sel = change[side] ?? -1;
+  missing = sel < 0 ? state.real.images[m].refs[change.j] : null;
+  hover = -1;
+  sortFrom();
+}
+
+function modelStatus() {
+  get('changes').hidden = !side;
+  if (!side) return;
+  const changes = changedRefs(), gains = changes.filter(c => c.gain).length;
+  const equal = frame.mode === 'equal';
+  const compareRefs = hasRefs() && !!frame.seed.matches?.[m] && !!frame.model.matches?.[m];
+  for (const id of ['gained','lost','next-change']) get(id).hidden = !compareRefs;
+  text('gained','+ ' + gains + ' gained');
+  text('lost','− ' + (changes.length-gains) + ' lost');
+  get('next-change').disabled = !changes.length || pending;
+  get('equal').disabled = pending;
+  get('apply').hidden = equal || frame.threshold === state.real.threshold;
+  get('apply').disabled = targetCutoff != null || pending || refining;
+  const c = changes[changeIndex];
+  let detail = '';
+  if (c) {
+    const p = state.real.images[m].refs[c.j];
+    const score = key => value(frame[key].fields[m][c[key]]?.score);
+    detail = 'Ref ' + (c.j+1) + ' (' + Math.round(p.x) + ', ' + Math.round(p.y) + ') · '
+           + score('seed') + ' → ' + score('model');
+  } else if (!changes.length) detail = compareRefs ? 'Same matched references' : 'Model peaks only';
+  if (equal) {
+    const low = frame.model.fields[m].at(-1)?.score;
+    detail += (detail ? ' · ' : '') + 'Model floor ' + value(low);
+  }
+  text('change-detail',detail);
+}
+
+function comparison() {
+  if (side) {
+    const a = frame.seed.fields[m].length, b = frame.model.fields[m].length;
+    if (!hasRefs() || !frame.seed.matches?.[m] || !frame.model.matches?.[m]) {
+      return a + ' → ' + b + ' picks in this field';
+    }
+    const x = frame.seed.matches[m].summary.matched, y = frame.model.matches[m].summary.matched;
+    return a + ' → ' + b + ' picks · ' + x + ' → ' + y + ' refs found';
+  }
+  if (targetCutoff != null) return 'Previewing cutoff · Release to save';
+  if (needsFit() && !before) {
+    const seeds = pts().filter(p => p.preloaded).length;
+    return (pts().length-seeds) + ' manual in this field' + (seeds ? ' · ' + seeds + ' preloaded' : '');
+  }
+  if (learning() && !before) {
+    const pinned = pts().filter(p => !unreviewed(p)).length;
+    return pinned ? pinned + ' manual · ' + (pts().length-pinned) + ' unreviewed' : 'Model comparison hides manual marks';
+  }
+  if (!state.previous && learning()) return 'Each training edit updates scores immediately. '
+    + (frozenName() ? 'Refine to save a checkpoint.' : 'Refine for a deeper fit.');
+  if (!state.previous) return state.real
+    ? 'Only field 1 trains the model. Use Before and After to compare edits.'
+    : 'Edit the first field to update predictions across all three.';
+  const a = state.previous[m], b = state.fields[m];
+  const count = a.length + ' → ' + b.length + ' picks';
+  if (previousReal && previousReal.threshold !== state.real.threshold) {
+    return count + ' · Cutoff ' + previousReal.threshold.toFixed(2) + ' → ' + state.real.threshold.toFixed(2);
+  }
+  if (previousReal?.learning && previousReal.learning.checkpoint !== learning()?.checkpoint) {
+    return count + ' · ' + previousReal.learning.checkpoint + ' → ' + learning().checkpoint;
+  }
+  if (lastChange?.field !== m) return count + ' in this field';
+  const p = a[nearest(a, lastChange.old)];
+  const q = b[nearest(b, lastChange.target)];
+  if (!p || !q) return count + ' · ' + (q ? 'Pick added' : 'Pick removed');
+  const decision = statuses[index(q)] + ' at (' + q.x + ', ' + q.y + ')';
+  if (!teaches(m)) return count + ' · ' + decision + ' · Review only';
+  return count + ' · ' + decision + ' · Centre ' + value(p.score) + ' → ' + value(q.score)
+       + (q.isolation == null ? '' : ' · Isolation ' + value(p.isolation) + ' → ' + value(q.isolation));
+}
+
+const percent = n => Number.isFinite(n) ? (100*n).toFixed(1) + '%' : '—';
+const distance = px => Number.isFinite(px) ? (px*state.real.psize).toFixed(1) : '—';
+function metrics(id, name, summary) {
+  const columns = get(id).cells;
+  const values = [name, summary?.predictions, summary?.references, summary?.matched,
+    percent(summary?.precision), percent(summary?.recall),
+    distance(summary?.median_error_px) + ' / ' + distance(summary?.p95_error_px)];
+  values.forEach((v,i) => {
+    const result = String(v ?? '—');
+    if (columns[i].textContent !== result) columns[i].textContent = result;
+  });
+}
+
+function range(indices) {
+  const parts = [];
+  for (let start=0; start<indices.length;) {
+    let end = start;
+    while (end+1 < indices.length && indices[end+1] === indices[end]+1) end++;
+    parts.push(start === end ? String(indices[start]+1) : (indices[start]+1) + '–' + (indices[end]+1));
+    start = end+1;
+  }
+  return parts.join(', ');
+}
+
+// Follow the current gallery order, then cycle through training fields only.
+// The button never assigns a label, even when skipping the final pick.
+function nextTrainingPick() {
+  const train = learning().training_fields, here = train.indexOf(m);
+  const pos = order.indexOf(sel);
+  if (here >= 0) {
+    for (let j=pos+1; j<order.length; j++) {
+      if (unreviewed(pts()[order[j]])) return {field:m, point:pts()[order[j]]};
+    }
+  }
+  for (let step=1; step<=train.length; step++) {
+    const i = train[(here+step) % train.length];
+    const point = fields()[i].find((p,j) => unreviewed(p) && (i !== m || j !== sel));
+    if (point) return {field:i,point};
+  }
+}
+
+function learningStatus(real) {
+  const active = learning(), displayed = real?.learning;
+  const evalRange = range(active.eval_fields);
+  const sample = sampleInfo(), initial = needsFit(), frozen = !!frozenName();
+  if (sample) {
+    const train = active.training_fields;
+    const mode = real?.sample ?? sample;
+    get('strong').hidden = typeof sample.strong !== 'boolean';
+    get('strong').disabled = !editable();
+    get('strong').setAttribute('aria-pressed',String(!!mode.strong));
+    get('strong-status').hidden = !mode.strong;
+    if (mode.strong) {
+      const used = mode.strong_used, total = displayed?.junk ?? active.junk;
+      text('strong-status', !mode.trained ? 'Strong corrections will start after training.'
+        : !mode.seeds ? 'Keep or add a target on a training field to resume strong corrections.'
+        : !total ? 'Mark false positives as Junk on training fields to penalize similar picks.'
+        : 'Using ' + used + ' of ' + total + ' training ' + (total === 1 ? 'rejection' : 'rejections')
+          + ' in review and new runs.' + (used < total ? ' Excludes marks near kept centres.' : '')
+          + ' Check for missed targets at your cutoff.');
+    }
+    text('training-range', 'Train on ' + (train.length === 1 ? 'field ' : 'fields ') + range(train));
+    const hideTotals = !evalRange || !hasRefs() || initial;
+    for (const id of ['baseline','pooled','delta']) get(id).hidden = hideTotals;
+    get('adjusted').textContent = hideTotals ? 'Counts include manual edits to this field.'
+      : 'The field row includes edits. Held-out totals use model predictions only.';
+    get('compare-pair').hidden = get('cutoff-control').hidden = get('unreviewed').hidden = initial;
+    get('skip').hidden = initial && !pts().some(unreviewed);
+    get('centre-row').hidden = initial;
+    get('refine').title = frozen ? (initial ? 'Fit a scorer from one or more centres using the frozen encoder'
+                                             : 'Save the current scorer as a checkpoint. The encoder stays frozen.')
+                                  : initial ? 'Train from the marked centres on the training fields'
+                                  : 'Train the encoder on your corrections in the background';
+  }
+  const base = displayed?.baseline, now = real?.pooled;
+  metrics('baseline','Seed · ' + evalRange,base);
+  metrics('pooled','Model · ' + evalRange,now);
+  for (const [row,key] of [['baseline','seed'],['pooled','model']]) {
+    get(row).style.background = side === key ? 'var(--soft)' : '';
+  }
+  let delta = 'Held out ' + evalRange + ' vs seed';
+  if (base && now) {
+    const change = now.matched - base.matched;
+    delta += ' · ' + (change > 0 ? '+' : '') + change + (Math.abs(change) === 1 ? ' pair' : ' pairs');
+    if (Number.isFinite(base.recall) && Number.isFinite(now.recall)) {
+      const points = 100*(now.recall-base.recall);
+      delta += ' · ' + (points > 0 ? '+' : '') + points.toFixed(1) + ' pp refs found';
+    }
+  }
+  text('delta',delta);
+  const budget = displayed?.budget;
+  get('budget').hidden = !budget || frame?.mode === 'equal';
+  if (budget) text('budget','Top ' + budget.predictions + ' · ' + budget.matched
+    + ' vs ' + budget.seed_matched + ' seed matches');
+  get('delta').title = 'Percentage point change in the fraction of held-out references found at the same cutoff';
+  text('checkpoint',real?.sample && !real.sample.trained ? 'Not trained' : displayed?.checkpoint ?? 'Previous');
+  text('learning-counts',real?.sample && !real.sample.trained
+    ? real.sample.seeds + ' positive ' + (real.sample.seeds === 1 ? 'centre' : 'centres')
+    : displayed ? displayed.labels + ' labels · ' + displayed.positives +
+    ' positive · ' + displayed.junk + ' junk · ' + displayed.pending + ' pending' : '');
+  get('learning-counts').title = initial ? 'Training centres available for the first fit'
+    : frozen ? 'Training edits update the scorer immediately. Pending edits await a checkpoint.'
+    : 'Training corrections only. Pending corrections affect scores immediately and await an encoder fit.';
+  get('unreviewed').disabled = pending || !!side || targetCutoff != null || !nextTrainingPick();
+  get('refine').disabled = !editable() || !canFit();
+  get('refine').setAttribute('aria-busy',String(refining));
+  text('refine',initial ? (refining ? 'Training…' : 'Train model') : (refining ? 'Refining…' : 'Refine model'));
+  const error = trainingError || active.error;
+  get('learning-status').dataset.error = !!error && !refining;
+  text('learning-status',refining && frozen ? (initial ? 'Fitting the scorer with frozen features. You can browse fields while it runs.'
+                                                       : 'Saving a checkpoint. You can browse fields while it saves.')
+    : refining ? (initial ? 'Training the first model. You can browse fields while it runs.'
+                                              : 'Refining in the background. Browse fields while the model trains.')
+    : error ? (initial ? 'Training issue. ' : 'Refinement issue. ') + error
+    : side ? 'Model predictions only. Use Review to return to saved labels.' +
+        (evalRange ? ' Changes on fields ' + evalRange + ' never train the model.' : '')
+    : before ? 'Review before the last edit. Choose Review to continue editing.'
+    : initial && frozen ? (sample.seeds >= sample.minimum
+        ? 'Ready to train. Choose Train model or add more centres on the training fields.'
+        : 'Click one particle centre on ' + (teaches(m) ? 'this image' : 'a training field') + ', then choose Train model.')
+    : initial ? 'Click particle centres on ' + (teaches(m) ? 'this image' : 'a training field') +
+        '. Aim for 30–100 if possible. Training requires at least ' + sample.minimum + ' positive centres.'
+    : frozen && sample.seeds < sample.minimum ? 'Keep or add at least one particle centre on a training field to update the scorer.'
+    : sample && sample.seeds < sample.minimum ? 'Refinement requires at least ' + sample.minimum +
+        ' positive centres. Keep particles or add missed centres on a training field.'
+    : active.can_revert ? 'Compare Before and After without your labels. Undo restores the previous model.'
+    : frozen && active.pending ? 'Training edits update the scorer immediately. Refine model saves a checkpoint.'
+    : active.pending ? 'Corrections already affect scores. Refine model trains the encoder on your edits.'
+    : 'Mark particles with Keep or Overlap. Mark debris with Junk. Click a missed centre to add it.');
+}
+
+function referenceStatus() {
+  // Pair indices come from the server's one-to-one matching for this revision.
+  // Never project a new comparison onto a prior set of positions.
+  const real = currentReal(), data = real?.images[m];
+  const cutoff = real?.threshold;
+  const equal = frame?.mode === 'equal';
+  text('calibration', state.real.psize.toFixed(2) + ' Å/px' +
+    (Number.isFinite(state.real.match_radius_px) ? ' · Match ≤ ' + Number(distance(state.real.match_radius_px)) + ' Å' : '')
+    + (needsFit() ? '' : (equal ? ' · Seed ≥ ' : ' · Score ≥ ') + (cutoff?.toFixed(2) ?? '—')));
+  const shown = targetCutoff ?? cutoff ?? state.real.threshold;
+  if (Number(get('cutoff').value) !== shown) get('cutoff').value = String(shown);
+  text('cutoff-value',shown.toFixed(2));
+  get('cutoff').disabled = pending || before || refining;
+  const displayedMatch = hasRefs() ? data?.match : null;
+  if (matching !== displayedMatch) {
+    matching = displayedMatch;
+    pairs = new Map(matching?.pairs.map(pair => [pair[0],pair]));
+    extras = new Set(matching?.unmatched_predictions);
+  }
+  if (learning()) learningStatus(real);
+  else metrics('pooled','Held out · ' + (fields().length-1),real?.pooled);
+  const suffix = side === 'seed' ? ' · Seed' : side === 'model' ? ' · Model' : teaches(m) ? ' · Train' : '';
+  metrics('individual','Field ' + (m+1) + suffix,matching?.summary);
+  get('jump').value = String(m);
+  get('jump').disabled = pending;
+  get('refs').disabled = !matching || !overlay;
+  get('refs').setAttribute('aria-pressed',String(showMatching()));
+  text('name', sampleInfo() ? state.real.images[m].name : state.real.images[m].name + (plane === 'denoised' ? ' · Denoised display' : '')
+    + (state.input_denoised ? ' · Denoised model input' : ' · Raw model input') + (!matching ? ' · No reference comparison for this revision' : ''));
+  get('keys').hidden = !showMatching();
+  get('proposed').hidden = showMatching() || needsFit();
+  get('isolation-row').hidden = current()?.isolation == null;
+  get('agreement').hidden = !showMatching() || !current() || !!drag?.moved;
+  if (!showMatching()) return;
+  text('paired',matching.pairs.length + ' paired');
+  text('extra',matching.unmatched_predictions.length + ' unmatched');
+  text('missed',matching.unmatched_references.length + ' missed refs');
+  const pair = pairs.get(sel);
+  text('agreement',pair ? 'Ref offset ' + distance(pair[2]) + ' Å'
+                        : extras.has(sel) ? 'Unmatched pick' : '');
+}
+
+let downloading = false;
+function downloadStatus() {
+  const disabled = downloading || !editable();
+  for (const mode of ['reviewed','threshold']) {
+    const button = get('download-' + mode);
+    button.disabled = disabled || (mode === 'threshold' && needsFit());
+    button.dataset.preferred = mode === sampleInfo().export_mode;
+  }
+  text('download-threshold', 'Approved + unreviewed ≥ ' + state.real.threshold.toFixed(2));
+  text('download-note', side || before ? 'Return to Review to download picks.'
+    : 'All fields · Includes manual additions and Keep. Excludes Junk and Overlap.');
+}
+
+async function downloadPicks(unreviewed) {
+  if (!sampleInfo() || !editable() || downloading || (unreviewed && needsFit())) return;
+  const version = state.version;
+  const result = get('download-status');
+  result.hidden = false;
+  result.dataset.error = false;
+  text('download-status','Preparing download…');
+  downloading = true;
+  downloadStatus();
+  try {
+    const url = '/api/picks?version=' + encodeURIComponent(version) + (unreviewed ? '&unreviewed=1' : '');
+    const res = await fetch(url, {cache:'no-store', mode:'same-origin', redirect:'error'});
+    if (!res.ok) {
+      const detail = await res.json().catch(() => ({}));
+      throw new Error(detail.error || 'Download failed (HTTP ' + res.status + ')');
+    }
+    // Keep original bytes so 64-bit identifiers never pass through JS numbers.
+    const file = new Blob([await res.arrayBuffer()], {type:'application/json'});
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(file);
+    link.download = (unreviewed ? 'approved-and-unreviewed' : 'approved') + '-picks-v' + version + '.json';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href),10000);
+    text('download-status','Download started for revision ' + version + '.');
+  } catch (error) {
+    result.dataset.error = true;
+    text('download-status',error.message);
+  } finally {
+    downloading = false;
+    downloadStatus();
+  }
+}
+
+function status() {
+  const counts = [0,0,0,0,0];
+  for (const fieldPicks of (side ? state.fields : fields())) for (const p of fieldPicks) counts[index(p)]++;
+  text('version', state.device + (before ? '  ·  Before revision ' : '  ·  Revision ') + state.version);
+  text('count', (counts[1]+counts[2]+counts[3]) + ' reviewed');
+  text('completed', counts[1] + ' kept · ' + counts[2] + ' junk · ' + counts[3] + ' overlap'
+    + (counts[4] ? ' · ' + counts[4] + ' unconfirmed seed' + (counts[4] === 1 ? '' : 's') : ''));
+  text('summary', comparison());
+  text('mode', teaches(m) ? 'Training' : state.real ? 'Held out' : 'Review only');
+  get('mode').dataset.held = !teaches(m);
+  get('mode').title = teaches(m) ? (needsFit() ? 'These marks train the first model' : 'Corrections update the model')
+    : 'Labels are saved without updating the model';
+  const readOnly = before || refining || !!side || targetCutoff != null;
+  field.dataset.readonly = readOnly;
+  const p = current();
+  for (const action of ['keep','overlap','junk','lr','lf']) get(action).disabled = readOnly || !p || pending;
+  get('skip').disabled = !pts().length || pending;
+  get('sim').disabled = !p || !!missing || pending;
+  const targets = sampleInfo()?.target_examples;
+  get('target').hidden = !sampleInfo()?.target_ready;
+  get('target').disabled = !editable() || !!frame || !pts().some(p => p.label == null);
+  get('target').setAttribute('aria-pressed',String(!!targetScores));
+  get('target-note').hidden = !ranking && !targetScores;
+  if (ranking || targetScores) text('target-note',ranking ? 'Comparing with training examples…'
+    : 'Gallery order only · ' + targets + ' training ' + (targets===1 ? 'target' : 'targets')
+      + (targetScores[sel]!=null ? ' · Cosine ' + targetScores[sel].toFixed(3) : ' · Manual mark')
+      + '. Cutoff, isolation and batch picks stay unchanged. Resets on edit or field change.');
+  get('undo').disabled = pending || readOnly || !state.can_undo;
+  get('redo').disabled = pending || readOnly || !state.can_redo;
+  get('before').disabled = pending || (!learning() && !state.previous);
+  get('after').disabled = pending;
+  if (learning()) {
+    get('review').disabled = pending;
+    get('last').disabled = pending || !state.previous;
+    modelStatus();
+  }
+  for (const [id,val] of [['before',learning() ? side==='seed' : before],
+                         ['after',learning() ? side==='model' : !before],['eye',overlay],
+                         ['review',!before && !side],['last',before],
+                         ['raw',plane==='raw'],['low',plane==='low'],['denoised',plane==='denoised'],['sim',similar>=0]]) {
+    get(id).setAttribute('aria-pressed', String(val));
+  }
+  get('off').style.display = overlay ? 'none' : 'block';
+  if (state.real) {
+    get('adjusted').hidden = !!side || !pts().some(p => !unreviewed(p));
+    referenceStatus();
+  }
+  if (sampleInfo()) downloadStatus();
+  text('hint', side ? 'Model comparison · Select Review to edit'
+    : before ? 'Previous picks · Select ' + (learning() ? 'Review' : 'After') + ' to resume editing'
+    : !overlay ? 'Pick overlays hidden · Press H to show'
+    : refining ? (needsFit() ? 'Editing resumes when training finishes.' : 'Editing resumes when refinement finishes.')
+    : !teaches(m) ? 'Labels on this field do not train the model.'
+    : p?.preloaded ? 'Seed centres train the model. Choose Keep to approve this centre for download.'
+    : needsFit() ? 'Click to add · Drag to recenter · Shift-click to mark a nearby particle'
+    : learning() && !pts().some(unreviewed) ? (get('unreviewed').disabled
+        ? 'All training picks reviewed. Click missed centres to add them.'
+        : 'No unreviewed picks here. Click missed centres or choose Next unreviewed.')
+    : learning() ? 'Click to add · Shift-click near a pick to add another · Click either enlarged crop to recenter'
+    : 'Click to add · Shift-click near a pick to add another · Drag or click a crop to recenter');
+}
+
+function drawField(){
+ if (!images) return;
+ const d = images[m];
+ ctx.drawImage(displayedImage(d),0,0);
+ if(!overlay)return;
+ const u=Math.max(1.4,Math.min(4,W/(field.clientWidth||510)));
+ function stroke(color,width,shadow=true){
+   if(shadow){ctx.strokeStyle='rgba(5,20,28,.66)';ctx.lineWidth=(width+1.05)*u;ctx.stroke()}
+   ctx.strokeStyle=color;ctx.lineWidth=width*u;ctx.stroke()
+ }
+ ctx.lineCap='round';ctx.lineJoin='round';
+ const comparing = showMatching();
+ if (comparing) {
+   const refs = currentReal().images[m].refs;
+   function cross(p, radius) {
+     ctx.moveTo(p.x-radius,p.y); ctx.lineTo(p.x+radius,p.y);
+     ctx.moveTo(p.x,p.y-radius); ctx.lineTo(p.x,p.y+radius);
+   }
+   ctx.beginPath();
+   for (const [i,j] of matching.pairs) {
+     const ref = refs[j], p = pts()[i];
+     cross(ref,3.2*u);
+     ctx.moveTo(p.x,p.y); ctx.lineTo(ref.x,ref.y);
+   }
+   stroke(marker.paired,1.3);
+   ctx.beginPath();
+   for (const i of matching.unmatched_references) cross(refs[i],6*u);
+   stroke(marker.missed,2.3);
+ }
+ pts().forEach((p,i)=>{
+  const {x,y} = point(i), l = index(p);
+  const type = comparing && matchType(i);
+  if(type || i!==sel || l!==0){
+   ctx.beginPath();ctx.arc(x,y,36*scale,0,Math.PI*2);
+   if(type ? type==='extra' : l===2||l===3)ctx.setLineDash([5*u,3.6*u]);
+   stroke(marker[type] || colors[l],i===hover?2.4:type?1.5:l===0?1.1:1.9);ctx.setLineDash([]);
+  }
+  if(l){
+   const a=x+25*scale,b=y-24*scale;
+   ctx.beginPath();ctx.arc(a,b,7*u,0,Math.PI*2);ctx.fillStyle='#132029';ctx.fill();
+   ctx.fillStyle=colors[l];ctx.font='bold '+12*u+'px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(symbols[l],a,b)
+  }
+ });
+ if (comparing && side) {
+   const refs = state.real.images[m].refs;
+   for (const change of changedRefs()) {
+     const {x,y} = refs[change.j];
+     const color = change.gain ? '#b3ff7d' : '#ffa7b8';
+     // A badge identifies the same reference on both sides. Only actual
+     // detections have a pick ring. Missing centres retain their pink cross.
+     const tx=x-13*u, ty=y-13*u;
+     ctx.beginPath();ctx.arc(tx,ty,7*u,0,Math.PI*2);
+     ctx.fillStyle='#10202b';ctx.fill();stroke(color,1.2,false);
+     ctx.beginPath();ctx.moveTo(tx-3*u,ty);ctx.lineTo(tx+3*u,ty);
+     if(change.gain){ctx.moveTo(tx,ty-3*u);ctx.lineTo(tx,ty+3*u)}
+     stroke(color,1.7,false);
+   }
+ }
+ for(const i of (hover!==sel&&hover>=0?[hover,sel]:[sel])){
+  const p = i === sel ? current() : point(i); if (!p) continue;
+  const r=52*scale;ctx.beginPath();
+  for(const xx of [-1,1])for(const yy of [-1,1]){
+   ctx.moveTo(p.x+xx*23*scale,p.y+yy*r);ctx.lineTo(p.x+xx*r,p.y+yy*r);ctx.lineTo(p.x+xx*r,p.y+yy*23*scale)
+  }
+  stroke(i===sel?'#ffdc51':'#fff',i===sel?2.8:1.8)
+ }
+}
+// Canvas source rectangles must stay inside the image. Some browsers clamp a
+// negative source edge and stretch what remains across the whole destination.
+// Coordinates in the picker describe pixel centres, canvas rectangles use edges.
+function cropGeometry(img, p, span) {
+ const x0 = p.x + .5 - span/2, y0 = p.y + .5 - span/2;
+ const sx = Math.max(0,x0), sy = Math.max(0,y0);
+ const sw = Math.min(img.naturalWidth, x0+span)-sx;
+ const sh = Math.min(img.naturalHeight, y0+span)-sy;
+ return {x0, y0, span, sx, sy, sw, sh};
+}
+
+function crop(canvas,img,p,span,guides=false){
+ if (canvas.image === img && canvas.x === p?.x && canvas.y === p?.y &&
+     canvas.geometry?.span === span) return;
+ canvas.image = img; canvas.x = p?.x; canvas.y = p?.y;
+ canvas.geometry = p ? cropGeometry(img,p,span) : null;
+ const c=canvas.getContext('2d'), w=canvas.width;
+ c.fillStyle='#656b72'; c.fillRect(0,0,w,w);
+ if (!p) return;
+ const {x0,y0,sx,sy,sw,sh} = canvas.geometry;
+ const ratio=w/span;
+ c.imageSmoothingEnabled=true; c.imageSmoothingQuality='high';
+ if (sw>0 && sh>0) {
+   c.drawImage(img,sx,sy,sw,sh,(sx-x0)*ratio,(sy-y0)*ratio,sw*ratio,sh*ratio);
+ }
+ if(guides){
+  c.beginPath();
+  for(const s of [-1,1]){
+    c.moveTo(w/2, w/2+s*104);c.lineTo(w/2,w/2+s*75);
+    c.moveTo(w/2+s*104,w/2);c.lineTo(w/2+s*75,w/2)
+  }
+  c.strokeStyle='#302a19';c.lineWidth=6;c.stroke();c.strokeStyle='#ffdc51';c.lineWidth=3.5;c.stroke();
+ }
+}
+
+function paint() {
+  const d = images[m], p = current();
+  const from = PAGE*Math.floor(Math.max(0,order.indexOf(sel))/PAGE);
+  status();
+  drawField();
+  text('num', (m+1) + ' / ' + fields().length);
+  get('prev').disabled = pending || m === 0;
+  get('next').disabled = pending || m === fields().length-1;
+  get('back').disabled = from === 0;
+  get('forward').disabled = from+PAGE >= order.length;
+  get('empty').hidden = !!order.length;
+  if (sampleInfo()) text('empty', needsFit() ? (teaches(m)
+    ? 'Click a particle centre to see its crop here.' : 'Train the model to see picks on this field.')
+    : 'No picks in this field');
+  text('page', order.length ? (from+1) + '–' + Math.min(from+PAGE,order.length) + ' of ' + order.length : '0 picks');
+  text('heading', similar>=0 ? 'Similar to #' + pad(similar+1) : 'Boxed picks');
+  text('sim', similar>=0 ? 'Original order' : 'Find similar');
+  const coord = v => Number.isInteger(v) ? v : v.toFixed(1);
+  text('xy', p ? 'x ' + coord(p.x) + '  ·  y ' + coord(p.y) + ' px' : '');
+  text('id', missing ? (side ? 'No detection' : 'No prior pick') : p ? 'Pick ' + pad(sel+1) : 'No pick');
+  text('status', p && !missing ? (side ? (side==='seed' ? 'Seed' : 'Model') : statuses[index(p)]) : '');
+  text('score', value(p?.score));
+  text('isolation', value(p?.isolation));
+  cells.forEach(({b,cv,tag,sign},j) => {
+    const i = order[from+j], q = point(i);
+    b.style.visibility = q ? 'visible' : 'hidden';
+    b.disabled = !q;
+    if (!q) { b.removeAttribute('aria-current'); return; }
+    const l = index(q);
+    b.dataset.index = i;
+    b.setAttribute('aria-current', String(i===sel));
+    b.setAttribute('aria-label', 'Pick ' + (i+1) + ', ' + statuses[l]);
+    tag.textContent = pad(i+1);
+    sign.textContent = q.preloaded ? 'Seed' : symbols[l];
+    sign.hidden = !l;
+    if (sampleInfo()) sign.dataset.seed = !!q.preloaded;
+    sign.style.background = ['','#00684c','#a41b32','#8f5004',''][l];
+    if (state.real) {
+      const type = showMatching() && matchType(i);
+      if (type) b.dataset.match = type;
+      else delete b.dataset.match;
+    }
+    crop(cv,displayedImage(d),q,104*scale);
+  });
+  crop(get('lr').firstElementChild,d.raw,p,134*scale,true);
+  const second = plane === 'denoised' ? (sampleInfo() ? 'Denoised' : 'Denoised') : 'Low-pass';
+  text('crop-label',second);
+  get('lf').title = 'Click the new centre in this enlarged ' + second + ' crop';
+  get('lf').setAttribute('aria-label','Recenter on ' + second + ' crop');
+  crop(get('lf').firstElementChild,plane === 'denoised' ? d.denoised : d.low,p,134*scale,true);
+}
+
+function choose(i) {
+  if (pending || drag || !pts()[i]) return;
+  if (side) changeIndex = changedRefs().findIndex(c => c[side] === i);
+  missing = null;
+  sel = i;
+  hover = -1;
+  paint();
+}
+
+function resetView(anchor, query) {
+  sel = nearest(pts(), anchor);
+  // Keep the crop fixed where a pick was absent from the previous revision.
+  // This comparison cursor has no score and is never added to the gallery.
+  missing = (before || side) && anchor && sel < 0 ? {x:anchor.x, y:anchor.y} : null;
+  if (sel < 0 && !missing) sel = 0;
+  hover = -1;
+  sortFrom(nearest(pts(), query));
+}
+
+async function switchField(step) {
+  const i = m+step;
+  if (!fields()[i] || pending || drag) return;
+  if (!images[i]) {
+    pending = true;
+    root.setAttribute('aria-busy','true');
+    get('notice').hidden = true;
+    status();
+    text('hint','Loading field ' + (i+1) + '…');
+    try {
+      images[i] = await loadField(i);
+    } catch (error) {
+      showError(error);
+      return;
+    } finally {
+      pending = false;
+      root.removeAttribute('aria-busy');
+      status();
+    }
+  }
+  remembered[m] = current();
+  m = i;
+  resetView(remembered[m]);
+  if (side) focusChange(0);
+  paint();
+  prefetch();
+}
+
+// The slider coalesces input events into at most one in-flight request.
+// Only releasing it in Review or explicitly applying a model cutoff writes.
+function present(data, view, focus=false) {
+  const anchor = current();
+  const entering = !side && view;
+  if (entering) reviewAnchor = {m,point:anchor};
+  const ref = !entering && side ? changedRefs()[changeIndex]?.j : null;
+  frame = data;
+  before = false;
+  side = view;
+  const seen = frame[view || 'review'];
+  previewReal = {...state.real,threshold:frame.threshold,pooled:frame.model.pooled,
+    learning:{...learning(),baseline:frame.seed.pooled},
+    images:state.real.images.map((d,i) => ({...d,match:seen.matches?.[i]}))};
+  resetView(anchor);
+  changeIndex = changedRefs().findIndex(c => c.j === ref);
+  if (entering || focus) focusChange(0);
+  else if (changeIndex >= 0) focusChange(changeIndex);
+  paint();
+}
+
+async function loadPreview() {
+  if (previewRunning) return;
+  previewRunning = true;
+  while (previewJob) {
+    const job = previewJob;
+    previewJob = null;
+    try {
+      const data = await request('/api/preview?version=' + state.version
+        + '&threshold=' + job.threshold + '&mode=' + job.mode);
+      if (job.ticket !== previewTicket || data.version !== state.version) continue;
+      if (previewJob && (previewJob.view !== job.view || previewJob.mode !== job.mode)) continue;
+      if (job.view && !previewJob) targetCutoff = null;
+      present(data,job.view,job.focus);
+    } catch (error) {
+      if (job.ticket === previewTicket) {
+        targetCutoff = null;
+        showError(error);
+        paint();
+      }
+    }
+  }
+  previewRunning = false;
+}
+
+function preview(view, threshold, focus=false) {
+  const mode = !view ? 'review' : get('equal').checked ? 'equal' : 'models';
+  targetCutoff = threshold;
+  text('cutoff-value',threshold.toFixed(2));
+  previewJob = {ticket:previewTicket, mode, threshold, view, focus};
+  loadPreview();
+}
+
+function clearPreview() {
+  previewTicket++;
+  previewJob = frame = previewReal = targetCutoff = null;
+  side = '';
+  changeIndex = -1;
+}
+
+function showModel(view) {
+  if (needsFit()) return;
+  if (before) compare(false);
+  if (side && targetCutoff == null) {
+    if (side !== view) present(frame,view);
+    return;
+  }
+  preview(view, targetCutoff ?? frame?.threshold ?? state.real.threshold);
+}
+
+function showReview(last=false) {
+  if (side || frame || targetCutoff != null) {
+    const anchor = side && reviewAnchor?.m === m ? reviewAnchor.point : current();
+    clearPreview();
+    resetView(anchor);
+    paint();
+  }
+  compare(last);
+}
+
+function applyCutoff(threshold) {
+  showReview();
+  if (threshold !== state.real.threshold && editable()) {
+    get('cutoff').value = String(threshold);
+    edit('threshold');
+  }
+}
+
+let selectedAfter;
+function compare(showBefore) {
+  if (before === showBefore || !state.previous) return;
+  let anchor = current();
+  const previous = anchor;
+  const samePoint = (a,b) => a && b && a.x === b.x && a.y === b.y;
+  if (!showBefore && selectedAfter?.field === m && selectedAfter.match === anchor) {
+    anchor = selectedAfter.point;
+  } else if (lastChange?.field === m) {
+    const {old,target} = lastChange;
+    if (showBefore && old && samePoint(anchor, target)) anchor = old;
+    if (!showBefore && samePoint(anchor, old)) anchor = target;
+  }
+  before = showBefore;
+  resetView(anchor);
+  // An added pick need not exist in the previous snapshot. Restore the exact
+  // selection on return unless the user chose a different pick meanwhile.
+  if (showBefore) selectedAfter = {field:m, point:previous, match:current()};
+  paint();
+}
+
+function next(by=1, onlyNew=false) {
+  const j = order.indexOf(sel);
+  for (let k=1; k<=order.length; k++) {
+    const i = order[(j + order.length + k*by) % order.length];
+    if (!onlyNew || unreviewed(pts()[i])) return i;
+  }
+  return sel;
+}
+
+// The local trail only remembers where to focus. Undo and redo always use
+// authoritative server snapshots, including after a reload.
+const trail = [], redoTrail = [];
+async function refine(resume=false) {
+  if (refining || !learning() || (!resume && (!editable() || !canFit()))) return;
+  // Use a separate flag from navigation and edits. It remains safe to browse
+  // and compare the current snapshots while the worker fits the next model.
+  refining = true;
+  trainingError = null;
+  status();
+  try {
+    if (!resume) await request('/api/refine',{version:state.version});
+    let progress, failures = 0;
+    do {
+      await new Promise(resolve => setTimeout(resolve,300 * (1 + failures)));
+      try {
+        progress = await request('/api/training');
+        failures = 0;
+      } catch (error) {
+        if (++failures > 2) throw error;
+      }
+    } while (failures || progress.busy);
+    if (progress.version !== state.version) {
+      const response = await request('/api/state');
+      // Capture the current location *after* the fetch so navigation during
+      // training cannot unexpectedly pull the reviewer back to an old field.
+      const anchor = current(), query = pts()[similar];
+      if (response.version === state.version + 1) {
+        trail.push({field:m,focus:anchor,target:anchor});
+        if (trail.length > 300) trail.shift();
+      } else {
+        trail.length = 0;
+      }
+      redoTrail.length = 0;
+      previousReal = response.previous_real || state.real;
+      clearPreview();
+      state = response;
+      before = false;
+      lastChange = selectedAfter = null;
+      resetView(anchor,query);
+      text('timing','');
+    }
+    trainingError = progress.error;
+  } catch (error) {
+    trainingError = error.message;
+  } finally {
+    refining = false;
+    paint();
+  }
+}
+
+async function edit(action, target, old, advance=false) {
+  if (!editable()) return;
+  const start = performance.now();
+  const body = {version:state.version, action};
+  if (target) Object.assign(body, {field:m, x:target.x, y:target.y});
+  if (action === 'threshold') body.threshold = Number(get('cutoff').value);
+  if (action === 'strong') body.enabled = !sampleInfo().strong;
+  if (action === 'move') Object.assign(body, {old_x:old.x, old_y:old.y});
+  const query = pts()[similar], follow = advance ? pts()[next(1,true)] : null;
+  pending = true;
+  get('notice').hidden = true;
+  text('timing', 'Updating…');
+  status();
+  try {
+    // Resolve the destination image before committing a cross-field undo.
+    const destination = (action === 'undo' ? trail : action === 'redo' ? redoTrail : [])?.at(-1)?.field;
+    if (destination != null && !images[destination]) images[destination] = await loadField(destination);
+    const response = await request('/api/edit', body);
+    const received = performance.now();
+    let anchor = current();
+    if (action === 'undo' || action === 'redo') {
+      const undo = action === 'undo';
+      const event = (undo ? trail : redoTrail).pop();
+      if (event) {
+        (undo ? redoTrail : trail).push(event);
+        m = event.field;
+        anchor = undo ? event.old || event.focus : event.target;
+      }
+      lastChange = null;
+    } else {
+      const setting = action === 'threshold' || action === 'strong';
+      lastChange = setting ? null : {field:m, old, target, focus:current()};
+      trail.push(lastChange || {field:m, focus:anchor, target:anchor});
+      if (trail.length > 300) trail.shift();
+      redoTrail.length = 0;
+      if (!setting) anchor = follow || target;
+    }
+    previousReal = response.previous_real || state.real;
+    clearPreview();
+    state = response;
+    trainingError = learning()?.error;
+    resetView(anchor, lastChange && query);
+    if (advance && current() && !unreviewed(current())) sel = next(1, true);
+    pending = false;
+    paint();
+    prefetch();
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const now = performance.now();
+      const sample = {version:response.version, elapsed_ms:now-start,
+                      server_ms:response.ms, render_ms:now-received};
+      window.lastEdit = sample;
+      if (state === response && !pending) {
+        text('timing', Math.round(sample.elapsed_ms) + ' ms to display');
+      }
+    }));
+  } catch (error) {
+    pending = false;
+    text('timing','');
+    paint();
+    showError(error);
+  }
+}
+
+function decide(action) {
+  if (!editable() || !current()) return;
+  if (!current().preloaded && current().label === action) return choose(next(1,true));
+  edit(action, current(), current(), true);
+}
+
+function move(p, x, y) {
+  if (p.x === x && p.y === y) { paint(); return; }
+  edit('move', {x,y}, p);
+}
+
+for (let j=0; j<PAGE; j++) {
+  const b = document.createElement('button'), cv = document.createElement('canvas');
+  const tag = document.createElement('span'), sign = document.createElement('span');
+  cv.width = cv.height = 150;
+  tag.className = 'pr-corner';
+  sign.className = 'pr-state';
+  b.className = 'pr-cell'; b.type = 'button';
+  b.append(cv,tag,sign);
+  b.onclick = () => choose(+b.dataset.index);
+  b.onpointerenter = () => { hover = +b.dataset.index; drawField(); };
+  b.onpointerleave = () => { hover = -1; drawField(); };
+  cells.push({b,cv,tag,sign});
+  get('grid').appendChild(b);
+}
+
+function position(e) {
+  const r = field.getBoundingClientRect();
+  return {x:clamp(Math.round((e.clientX-r.left)*W/r.width),W-1),
+          y:clamp(Math.round((e.clientY-r.top)*H/r.height),H-1)};
+}
+
+field.onpointerdown = e => {
+  if (!overlay || pending || drag || e.button !== 0) return;
+  const start = position(e);
+  const i = e.shiftKey && editable() ? -1 : nearest(pts(),start,38*scale);
+  if (i>=0) choose(i);
+  if (!editable()) return;
+  drag = {id:e.pointerId, i, start, preview:pts()[i], moved:false};
+  field.setPointerCapture(e.pointerId);
+};
+
+field.onpointermove = e => {
+  if (!overlay) return;
+  const pos = position(e);
+  if (!drag) {
+    const i = nearest(pts(),pos,38*scale);
+    if (i !== hover) { hover = i; drawField(); }
+    return;
+  }
+  if (e.pointerId !== drag.id) return;
+  const dx = pos.x - drag.start.x, dy = pos.y - drag.start.y;
+  if (Math.hypot(dx,dy) > 5*scale) drag.moved = true;
+  if (drag.moved && drag.i >= 0) {
+    const p = pts()[drag.i];
+    drag.preview = {label:p.label, preloaded:p.preloaded, x:clamp(p.x+dx,W-1), y:clamp(p.y+dy,H-1)};
+    paint();
+  }
+};
+field.onpointerleave = () => { hover = -1; drawField(); };
+field.onpointerup = e => {
+  if (e.pointerId !== drag?.id) return;
+  const g = drag;
+  drag = null;
+  if (g.moved && g.i >= 0) move(pts()[g.i], g.preview.x, g.preview.y);
+  if (!g.moved && g.i < 0) edit('add', g.start, null);
+};
+field.onpointercancel = field.onlostpointercapture = e => {
+  if (e.pointerId === drag?.id) { drag = null; paint(); }
+};
+
+for (const id of ['lr','lf']) get(id).onclick = e => {
+  if (!editable() || !current() || !e.detail) return;
+  const canvas = get(id).firstElementChild, g = canvas.geometry, p = current();
+  if (!g || canvas.x!==p.x || canvas.y!==p.y) return;
+  const b = canvas.getBoundingClientRect();
+  const x = g.x0 + (e.clientX-b.left)*g.span/b.width;
+  const y = g.y0 + (e.clientY-b.top)*g.span/b.height;
+  // Do not pin a spurious annotation at the image edge on a padding click.
+  if (x<g.sx || x>=g.sx+g.sw || y<g.sy || y>=g.sy+g.sh) return;
+  move(p,Math.floor(x),Math.floor(y));
+};
+
+const bind = (id, fn) => get(id).onclick = () => {
+  if (!pending && !drag) fn();
+};
+bind('prev', () => switchField(-1));
+bind('next', () => switchField(1));
+bind('refine', () => refine());
+bind('download-reviewed', () => downloadPicks(false));
+bind('download-threshold', () => downloadPicks(true));
+bind('unreviewed', async () => {
+  const dest = nextTrainingPick();
+  if (!dest) return;
+  if (dest.field !== m) await switchField(dest.field-m);
+  if (dest.field === m) choose(nearest(pts(),dest.point));
+});
+get('jump').onchange = e => switchField(Number(e.target.value) - m);
+get('cutoff').oninput = e => {
+  if (learning() && !before && !refining && !pending) preview(side,Number(e.target.value));
+};
+get('cutoff').onchange = e => {
+  if (before || pending || refining) return;
+  const t = Number(e.target.value);
+  if (!side) applyCutoff(t);
+  else if (targetCutoff == null && frame.threshold !== t) preview(side,t);
+};
+get('equal').onchange = () => {
+  if (side) preview(side,targetCutoff ?? frame.threshold,true);
+};
+bind('apply', () => applyCutoff(frame.threshold));
+bind('next-change', () => {
+  overlay = showRefs = true;
+  focusChange(changeIndex+1);
+  paint();
+});
+bind('review', () => showReview());
+bind('last', () => showReview(true));
+bind('sim', () => { sortFrom(similar >= 0 ? -1 : sel); paint(); });
+bind('target', sortTargets);
+bind('eye', () => { overlay = !overlay; hover = -1; paint(); });
+bind('refs', () => { showRefs = !showRefs; paint(); });
+bind('before', () => learning() ? showModel('seed') : compare(true));
+bind('after', () => learning() ? showModel('model') : compare(false));
+bind('skip', () => choose(next(1,true)));
+for (const id of ['raw','low','denoised']) bind(id, () => { plane = id; paint(); });
+for (const [id,step] of [['back',-1],['forward',1]]) {
+  bind(id, () => choose(order[(Math.floor(Math.max(0,order.indexOf(sel))/PAGE)+step)*PAGE]));
+}
+for (const id of labels.slice(1)) bind(id, () => decide(id));
+for (const id of ['undo','redo']) bind(id, () => edit(id));
+bind('strong', () => edit('strong'));
+get('reload').onclick = () => location.reload();
+
+const shortcuts = {a:'keep',x:'junk',o:'overlap',s:'skip',z:'undo',y:'redo',h:'eye'};
+document.addEventListener('keydown', e => {
+  if (!images || e.altKey || e.metaKey || e.ctrlKey || e.repeat || drag || pending || e.target.tagName === 'SELECT') return;
+  if (e.target === get('cutoff') && e.key.startsWith('Arrow')) return;
+  const key = e.key.toLowerCase();
+  if (key === 'r' && state.real && hasRefs()) {
+    e.preventDefault();
+    get('refs').click();
+  } else if (key === 'arrowleft' || key === 'arrowright') {
+    e.preventDefault();
+    choose(next(key === 'arrowleft' ? -1 : 1));
+  } else if (Object.hasOwn(shortcuts,key)) {
+    e.preventDefault();
+    get(shortcuts[key]).click();
+  }
+});
+if (window.ResizeObserver) new ResizeObserver(drawField).observe(field);
+start();
+})();
+</script>
+</body>
+</html>

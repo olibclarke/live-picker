@@ -1,0 +1,2166 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Samples and production · Live picker</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme:dark;
+  --bg:#08111e; --panel:#111f30; --surface:#192d43; --input:#0a1625;
+  --ink:#eef6ff; --muted:#afc3d8; --line:#324961; --control-line:#435c77;
+  --accent:#b9d9eb; --on-accent:#0b2746; --accent-hover:#d5ecfa; --soft:#213f5d;
+  --hover:#243f5a; --active-line:#729bc0; --inset:#152941;
+  accent-color:var(--accent);
+  --warn:#ffcd82; --red:#ff9ba9;
+}
+* {box-sizing:border-box}
+body {
+  margin:0;background:var(--bg);color:var(--ink);
+  font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  font-variant-numeric:tabular-nums;
+}
+main {max-width:1120px;margin:auto;padding:clamp(14px,3.5vw,40px) clamp(10px,3vw,30px)}
+header,.row,.actions,.badge,.button,button,label.check,footer {display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header {padding-bottom:20px;gap:12px}
+.logo {background:var(--accent);color:var(--on-accent);width:36px;height:36px;padding:5px;border-radius:9px}
+h1,h2,h3,p,dl,dd {margin:0}
+h1,h2,h3,dd {font-weight:600;letter-spacing:-.02em;overflow-wrap:anywhere}
+h1 {font-size:21px}
+h2 {font-size:19px}
+h3 {font-size:16px}
+small,dt,.sub,footer {font-size:13px;color:var(--muted)}
+strong {font-weight:600}
+.push {margin-left:auto}
+#connection::before {content:"";display:inline-block;width:7px;height:7px;background:currentColor;border-radius:50%}
+button,.button,select,input {
+  font:inherit;color:inherit;border-radius:7px;border:1px solid var(--control-line);
+  background:var(--surface);min-height:36px;padding:7px 12px;min-width:0;
+}
+button,.button {font-weight:550;justify-content:center;text-decoration:none;line-height:1.25;gap:6px}
+button:enabled,.button[href],select:enabled,summary {cursor:pointer}
+button:enabled:hover,.button[href]:hover,select:enabled:hover {border-color:var(--accent);background:var(--hover)}
+.primary {background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.primary:enabled:hover,.primary[href]:hover {background:var(--accent-hover)}
+:disabled,.button[aria-disabled=true] {opacity:.5;cursor:default}
+:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
+input,select {padding:7px 9px;background:var(--input);width:100%}
+input[type=checkbox] {width:16px;min-height:16px;margin:0;accent-color:var(--accent)}
+label {display:grid;gap:5px;align-content:start;font-weight:500;min-width:0}
+label small {font-weight:400}
+fieldset {margin:0;padding:0;border:0;min-inline-size:0}
+fieldset:disabled input {opacity:.6}
+.switch {padding-bottom:18px}
+.switch label {display:flex;align-items:center;gap:10px}
+#saved {min-width:162px;width:auto;max-width:min(55vw,320px)}
+.card,dialog {
+  background:var(--panel);border:1px solid var(--line);border-radius:12px;color:var(--ink);
+  overflow-wrap:anywhere;
+}
+.card {margin-bottom:18px;overflow:hidden}
+.inset,article {padding:19px 22px}
+.heading {background:var(--surface);border-bottom:1px solid var(--line);padding:16px 22px}
+.heading .actions,.actions:last-child {margin-left:auto}
+.heading .sub,#source {margin-top:3px}
+.badge {font-size:12px;font-weight:550;padding:4px 9px;border-radius:6px;background:#253951;color:var(--muted);gap:7px}
+.badge[data-tone=active] {color:var(--accent);background:var(--soft)}
+.badge[data-tone=paused] {color:var(--warn);background:#393126}
+.badge[data-tone=failed] {color:var(--red);background:#422831}
+dl {display:flex;align-items:flex-start;gap:14px 30px;flex-wrap:wrap}
+dl>div {min-width:0}
+dt {margin-bottom:3px}
+dd {font-size:16px}
+#model-info {flex:1 1 185px}
+#yolo-model,#filament-model {color:var(--accent)}
+.model-row {display:flex;align-items:center;flex-wrap:wrap;gap:12px 20px;border-top:1px solid var(--line)}
+.model-row>div:first-child {flex:1 1 300px}
+.model-row p {margin-top:5px}
+#yolo-row,#filament-row {background:var(--inset)}
+.model-row .actions {gap:7px}
+.model-row button,.model-row .button {font-size:13px}
+.external {font-size:13px;color:var(--accent);text-decoration:none}
+.external:hover {text-decoration:underline}
+#import-training {font-size:13px;min-height:30px;padding:5px 10px}
+.metrics {gap:10px 22px}
+.metrics dd {font-size:14px}
+#source-preview {display:grid;gap:10px;background:var(--inset);border:1px solid #426589;padding:13px;border-radius:8px}
+#source-warnings {margin:0;padding-left:19px;color:var(--warn);font-size:13px}
+#source-warnings li+li {margin-top:5px}
+#pretrain-status {gap:10px 16px}
+#pretrain-status progress {flex:1 1 140px}
+#pretrain-plan {color:var(--accent)}
+#check-note {flex:1 1 190px}
+#run-check {display:grid;gap:9px}
+#check-run-source {min-height:30px;padding:5px 9px;font-size:13px}
+#run-source-note {flex:1 1 210px;font-size:12px}
+#run-source-preview {font-size:13px;white-space:pre-line;margin-bottom:0}
+#launch-form>fieldset {gap:12px}
+#launch-form .inputs {gap:10px 14px}
+#launch-form #launch-mapping {font-size:12px;margin-top:0}
+#launch-source,#launch-summary,#launch-mapping {margin-top:6px}
+#launch-hint,#launch-mapping {line-height:1.5}
+#launch-summary {color:var(--accent)}
+#launch-preview {padding:10px 13px;border:1px solid var(--line);background:var(--surface);border-radius:8px}
+#launch-preview .row {justify-content:space-between}
+#launch-input {font-weight:600}
+#launch-preview p {margin-top:4px}
+#run-species {width:100%}
+#run-exclusive-controls {gap:6px 16px;justify-content:space-between}
+#run-gap-setting {display:flex;gap:8px;align-items:center}
+#run-min-score-gap {width:132px;min-height:20px;padding:0;accent-color:var(--accent);cursor:pointer}
+#run-gap-value {min-width:33px;color:var(--accent)}
+#run-gap-note {flex-basis:100%;font-size:12px}
+#use-preview-cutoff {justify-self:start;font-size:12px;padding:4px 9px;min-height:28px;color:var(--accent)}
+#filament-axes {display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:end;gap:8px}
+#filament-axes label {font-size:13px}
+#swap-filament-axes {font-size:19px;min-height:37px;padding:4px 9px}
+#filament-axes:not([hidden]) + #launch-mapping {margin-top:-5px;white-space:pre-line}
+#launch-dialog:has(#filament-axes:not([hidden])) {width:min(640px,96vw)}
+@media(min-width:600px) {
+  #launch-form:has(#filament-axes:not([hidden])) .inputs>label {grid-column:span 2}
+  #launch-form:has(#filament-axes:not([hidden])) .inputs>label:nth-child(-n+2) {grid-column:span 3}
+  #launch-form:has(#filament-axes:not([hidden])) .inputs:has(#run-denoised-label[hidden]) label {grid-column:span 3}
+  #launch-form:has(#filament-axes:not([hidden])) #destination {grid-template-columns:1fr 174px;align-items:center}
+  #launch-form:has(#filament-axes:not([hidden])) #launch-hint {grid-column:1/-1}
+}
+#destination {border:1px solid var(--line);border-radius:8px;padding:12px;display:grid;gap:10px}
+#auto-denoised-label {font-weight:400}
+#source-kind {color:var(--accent)}
+#setup .inputs {align-items:start}
+#bridge-label {display:flex;align-items:center;gap:12px}
+#bridge-label select {flex:1}
+#project-field {position:relative;grid-column:span 2}
+#project-field input {padding-right:33px}
+#project-field button {position:absolute;right:1px;bottom:1px;width:30px;min-height:34px;border:0;background:transparent;color:var(--accent)}
+#project-list {position:absolute;z-index:4;top:calc(100% + 3px);left:0;width:min(425px,82vw);max-height:220px;
+ overflow:auto;box-shadow:0 10px 24px #0007;background:var(--surface);border:1px solid var(--control-line);border-radius:7px}
+#project-list [role=option],#project-list small {display:block;padding:8px 12px;cursor:pointer;overflow-wrap:anywhere}
+#project-list [role=option]:hover,#project-list [aria-selected=true] {background:var(--soft);color:var(--accent)}
+#relion-directory,#relion-jobs {text-overflow:ellipsis}
+#project-field:focus-within button {color:var(--ink)}
+@media(max-width:510px){#project-field {grid-column:span 3}}
+#setup .inputs .job {grid-column:span 4}
+#sample-mode {display:flex;padding:3px;border-radius:9px;background:var(--input);border:1px solid var(--line)}
+#sample-mode label {display:flex;align-items:center;justify-content:center;gap:8px;padding:7px 4px;
+  flex:1;cursor:pointer;border-radius:6px;color:var(--muted);font-size:13px}
+#sample-mode label:has(:checked) {background:var(--soft);color:var(--accent);font-weight:600}
+#sample-mode input {width:14px;height:14px;min-height:0;accent-color:var(--accent);margin:0;cursor:pointer}
+#filament-hint {margin-top:-6px}
+#activity {padding-bottom:10px}
+.notice {padding:10px 14px;margin-bottom:12px;border:1px solid #426589;border-radius:8px;color:var(--accent);background:var(--inset);overflow-wrap:anywhere;white-space:pre-wrap}
+.problem {background:#32202c;border-color:#563342;color:#ffb9c4}
+.note {color:var(--warn)}
+#runs article+article {border-top:1px solid var(--line)}
+.job-head {justify-content:space-between}
+.job-head>div:first-child {flex:1 1 265px}
+.job-head .sub {margin-top:3px}
+.run-data {margin-top:15px;display:grid;grid-template-columns:minmax(200px,2fr) repeat(3,minmax(110px,1fr));gap:14px 28px}
+.run-data .row {justify-content:space-between}
+.run-data dd {font-size:15px}
+progress {width:100%;display:block;height:9px;background:var(--line);border:none;border-radius:8px;overflow:hidden;margin-top:10px;accent-color:var(--accent)}
+progress::-webkit-progress-bar {background:var(--line)}
+progress::-webkit-progress-value {background:var(--accent);border-radius:8px}
+progress::-moz-progress-bar {background:var(--accent);border-radius:8px}
+.published {color:var(--accent)}
+.failure {margin-top:12px;color:var(--red);white-space:pre-wrap}
+footer {justify-content:space-between}
+footer button {font-size:12px;padding:4px 9px;min-height:28px}
+.empty {display:grid;gap:5px;padding:24px 22px}
+.empty p {max-width:640px;color:var(--muted)}
+dialog {width:min(580px,96vw);padding:0;max-height:94dvh;box-shadow:0 20px 80px #030a10aa}
+dialog::backdrop {background:#020a12bc}
+form>fieldset {padding:18px 22px;display:grid;gap:16px}
+.inputs {display:grid;gap:14px;grid-template-columns:repeat(6,minmax(0,1fr))}
+.inputs>label {grid-column:span 3}
+.inputs .third {grid-column:span 2}
+.inputs .full {grid-column:1/-1}
+.output-choice {color:var(--accent)}
+.output-choice select {color:var(--ink);border-color:var(--active-line)}
+details {padding-top:12px;border-top:1px solid var(--line)}
+details>summary {color:var(--accent);font-weight:500}
+details .inputs {margin-top:14px}
+.confirm {background:var(--surface);padding:13px;border-radius:8px;white-space:pre-line}
+.form-error {color:var(--red);white-space:pre-line}
+form .actions {justify-content:flex-end}
+#setup-placeholder .cancel {display:none}
+#setup-placeholder form {max-width:810px;margin:auto}
+#setup-placeholder .heading {background:none;padding-bottom:2px;border-bottom:0}
+#setup-placeholder .inputs {gap:16px}
+#preview-images {color:var(--accent)}
+#selection-summary {flex-basis:100%;font-size:13px;color:var(--accent)}
+#reset-gallery {font-size:12px;padding:4px 9px;min-height:28px}
+#large-label {font-size:13px;gap:7px;font-weight:400;color:var(--muted);cursor:pointer}
+#large-label input {cursor:pointer}
+#large-note {font-size:13px;grid-column:1/-1;margin-top:-7px}
+#micrographs[open] {display:flex;flex-direction:column;width:min(1160px,96vw);max-height:94dvh;overflow:hidden}
+#micrographs .heading {padding:14px 18px}
+#gallery-source {font-size:13px;color:var(--accent)}
+#gallery-help {margin-top:7px;font-size:13px;color:var(--muted)}
+#gallery-status {font-size:13px;color:var(--warn);margin-top:6px}
+#micrographs .form-error {font-size:13px;margin-top:6px}
+#micrograph-grid {
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(216px,100%),1fr));gap:12px;
+  overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding:16px 18px;
+}
+#micrograph-grid:has(.micrograph:only-child) {grid-template-columns:min(520px,100%);justify-content:center}
+.micrograph {
+  min-width:0;border:1px solid var(--line);border-radius:9px;background:var(--surface);
+  display:flex;flex-direction:column;
+}
+.micrograph[data-pinned=true] {border-color:var(--accent)}
+.micrograph[data-included=false] {background:var(--bg);border-style:dashed}
+.micrograph[data-included=false] .micrograph-image {opacity:.42}
+.micrograph[data-included=false] .badge {opacity:.5}
+.micrograph .row {font-size:13px;gap:6px;padding:7px 9px}
+.micrograph .micrograph-df {font-size:12px;color:var(--accent);font-variant-numeric:tabular-nums}
+.micrograph .check {gap:7px;font-weight:600;cursor:pointer}
+.micrograph input {cursor:pointer}
+.micrograph .badge {padding:2px 7px}
+.micrograph-image {
+  position:relative;background:#070e14;display:grid;place-items:center;
+  overflow:hidden;width:100%;aspect-ratio:1.46;border:0;border-radius:0;padding:0;
+}
+.micrograph-image:focus-visible {outline-offset:-3px}
+.micrograph-image:enabled:hover {cursor:zoom-in}
+.micrograph-image img {position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.micrograph-image span {font-size:13px;font-weight:400;color:var(--muted)}
+.micrograph-image:has(img[data-loaded]) span {display:none}
+.micrograph-image:has(img[data-failed]) span {color:var(--red)}
+.micrograph-image:has(img[data-failed]):enabled:hover {cursor:pointer}
+.micrograph-image img:not([data-loaded]) {opacity:0}
+.micrograph-bar {margin-top:auto}
+.micrograph-bar button {font-size:12px;padding:5px 8px;min-height:30px;gap:5px}
+.micrograph-bar button svg,#shuffle svg {width:15px;height:15px;flex:none}
+.micrograph-bar button[aria-pressed=true] {border-color:var(--active-line);color:var(--accent);background:var(--soft)}
+.micrograph-bar small {font-size:11px}
+#gallery-actions {border-top:1px solid var(--line);justify-content:flex-end;padding:12px 18px;margin-left:0}
+#gallery-selection {margin-right:auto;font-size:14px;font-weight:600}
+#gallery-selection[data-invalid=true] {color:var(--warn)}
+#gallery-zoom {width:fit-content;max-width:96vw}
+#gallery-zoom img {display:block;width:min(78vw,840px);max-height:78dvh;object-fit:contain}
+#gallery-zoom .row {padding:8px 12px}
+@media(max-width:640px) {
+  #micrographs .heading,#gallery-actions {padding:10px 12px}
+  #micrographs h2 {font-size:16px}
+  #micrographs .heading .row {gap:7px}
+  #gallery-help,#gallery-status,#gallery-source {font-size:12px}
+  #micrograph-grid {padding:10px;gap:9px;grid-template-columns:repeat(auto-fit,minmax(min(163px,100%),1fr))}
+  .micrograph .row {font-size:12px;padding:6px;gap:3px}
+  .micrograph .badge {font-size:11px}
+  .micrograph-bar button {padding:4px 6px;gap:3px}
+  .micrograph-bar button svg,.micrograph-bar small {display:none}
+  #gallery-selection {flex-basis:100%;font-size:13px}
+}
+@media(max-height:490px) {
+  #micrographs .heading,#gallery-actions {padding:6px 10px}
+  #gallery-help {display:none}
+  #micrographs[open] {max-height:98dvh}
+}
+[hidden] {display:none!important}
+@media(max-width:760px){
+  .inset,article,.heading,form>fieldset,.empty {padding:15px}
+  .heading .actions {margin-left:0}
+  .run-data {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .run-data>div:first-child {grid-column:1/-1}
+  header {gap:8px}
+  header .sub {display:none}
+  #model-info {flex:0 1 auto}
+  .job-head>.actions {margin-left:0}
+  .switch label span {display:none}
+  dl {gap:14px 20px}
+  .model-row .actions:last-child {margin-left:0}
+}
+@media(max-width:510px){
+  .inputs .third {grid-column:span 3}
+  #setup .inputs .job {grid-column:span 3}
+  #setup .inputs .source-id {grid-column:span 3}
+  .inputs .size {grid-column:1/-1}
+  .inputs label:has(#sample-name),.inputs label:has(#run-name) {grid-column:1/-1}
+  .switch .push {margin-left:0}
+  .switch label {flex:1}
+  #saved {min-width:0;max-width:100%;width:100%}
+  .actions {gap:7px}
+  button,.button {padding:7px 9px;font-size:13px}
+  .run-data {gap:10px}
+  .run-data dd {font-size:14px}
+  #active dl {display:grid;grid-template-columns:1fr 1fr}
+  #model-info {grid-column:1/-1}
+}
+.source-links{font-size:12px}.source-links a{white-space:nowrap;color:inherit;text-decoration:underline;text-underline-offset:3px}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <svg class="logo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="7.8"/><path d="M12 0v7m0 10v7M0 12h7m10 0h7"/><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/></svg>
+  <h1>Live picker</h1><span class="sub">Samples and production</span>
+  <a class="button" href="/filaments" id="filaments" hidden>Filaments <span aria-hidden="true">→</span></a>
+  <span class="badge push" id="connection">Connecting…</span>
+</header>
+<div class="row switch" id="switch" hidden>
+  <label><span>Saved samples</span><select id="saved" aria-label="Saved samples"></select></label>
+  <button id="open">Open</button>
+  <button id="new-sample" class="push">+ New sample</button>
+</div>
+<div role="alert" id="network" class="notice problem" hidden></div>
+<div role="alert" id="error" class="notice problem" hidden></div>
+<div role="status" id="busy" class="notice" hidden></div>
+<div id="pretrain-status" class="row notice" hidden>
+  <span id="pretrain-progress" role="status"></span>
+  <progress aria-label="Pretraining micrographs" id="pretrain-bar"></progress>
+  <button type="button" id="cancel-pretrain">Cancel pretraining</button>
+</div>
+<div role="status" id="result" class="notice" hidden></div>
+<div id="offline" class="notice" hidden>Local mode supports saved samples and batch picking on exported data. To load a <code>cs_bridge</code> export, start the server with <code>python live_picker.py --offline --import-dir DIR</code>. Connecting CryoSPARC enables job monitoring and publishing.</div>
+<section id="setup-placeholder" class="card" hidden></section>
+<section id="active" class="card" hidden>
+  <div class="row heading">
+    <div>
+      <div class="row">
+        <h2 id="sample"></h2>
+        <a id="sample-job-link" class="external" target="_blank" rel="noopener noreferrer" hidden></a>
+        <a id="import-training" class="button" hidden>Import training picks…</a>
+      </div>
+      <p id="source" class="sub"></p>
+      <p id="mask-summary" class="sub" hidden></p>
+      <p id="pretrain-summary" class="sub" hidden></p>
+    </div>
+    <dl class="metrics push">
+      <div><dt id="diameter-title">Setup diameter</dt><dd id="diameter"></dd></div>
+      <div id="spacing-metric" hidden><dt>Segment spacing</dt><dd id="spacing"></dd></div>
+      <div><dt>Sample images</dt><dd id="fields"></dd></div>
+      <div><dt>Training images</dt><dd id="training"></dd></div>
+    </dl>
+  </div>
+  <div id="filament-row" class="model-row inset" hidden>
+    <div>
+      <div class="row"><h3>Filaments</h3><span id="filament-ready" class="badge"></span></div>
+      <p id="filament-model"></p>
+      <p id="filament-note" class="sub"></p>
+    </div>
+    <div class="actions">
+      <a id="filament-review" class="button" href="/filaments">Trace &amp; train</a>
+      <button id="new-filament-run" class="primary" disabled>Run filaments…</button>
+    </div>
+  </div>
+  <div id="yolo-row" class="model-row inset" hidden>
+    <div>
+      <div class="row"><h3>Single particles · YOLO</h3><span id="yolo-ready" class="badge"></span></div>
+      <p id="yolo-model" hidden></p>
+      <p id="yolo-note" class="sub"></p>
+    </div>
+    <div class="actions">
+      <a id="teach-yolo" class="button" href="/teach">Train &amp; preview</a>
+      <button id="new-yolo-run" class="primary" hidden>Run YOLO…</button>
+    </div>
+  </div>
+  <div id="past-reviews" class="row" hidden>
+    <span class="sub" id="past-review-count"></span>
+    <button id="publish-reviewed">Publish reviewed picks…</button>
+  </div>
+</section>
+<section id="production" class="card" hidden>
+  <div class="row heading">
+    <div>
+      <div class="row"><h2>Production runs</h2><span id="run-count" class="badge"></span></div>
+      <p class="sub" id="run-hint"></p>
+    </div>
+  </div>
+  <div id="no-runs" class="empty">
+    <h3>No runs yet</h3>
+    <p id="run-empty"></p>
+  </div>
+  <div id="runs"></div>
+</section>
+<footer>
+  <span id="local-note">Loading saved samples…</span>
+  <div class="row"><span id="synced"></span><button id="refresh">Refresh</button></div>
+<span class="source-links">© Live Picker contributors · No warranty · <a href="/license" target="_blank" rel="noopener">AGPL-3.0</a> · <a href="/source.zip" download="live-picker-source.zip">Download source</a></span></footer>
+</main>
+<template id="run-template">
+  <article>
+    <div class="row job-head">
+      <div>
+        <div class="row"><h3></h3><span class="badge"></span></div>
+        <p class="sub"></p>
+      </div>
+      <div class="actions">
+        <span class="published" hidden></span>
+        <a class="button job-link" target="_blank" rel="noopener noreferrer" hidden></a>
+        <a class="button inspect-link" target="_blank" rel="noopener noreferrer" hidden></a>
+        <button class="inspect" hidden>Inspect picks…</button>
+        <button class="control" hidden></button>
+        <a class="button star-download primary" download hidden>Download STAR files</a>
+        <a class="button download" download hidden>Download</a>
+        <button class="publish" hidden>Publish…</button>
+      </div>
+    </div>
+    <dl class="run-data">
+      <div><dt class="row">Micrographs <span class="progress-label"></span></dt><dd><progress aria-label="Completed micrographs"></progress></dd></div>
+      <div><dt class="count-title">Particle picks</dt><dd class="picks"></dd></div>
+      <div><dt>Throughput</dt><dd class="rate"></dd></div>
+      <div><dt>Elapsed</dt><dd class="elapsed"></dd></div>
+    </dl>
+    <p class="score-mapping sub" style="margin-top:10px" hidden></p>
+    <details class="manual" hidden>
+      <summary>ManualPick command</summary>
+      <p class="sub">Run from the project directory to display correctly sized circles. Edits stay in the RELION job.</p>
+      <code style="display:block;margin-top:8px;user-select:all"></code>
+    </details>
+    <p class="inspect-warning sub" role="alert" style="color:var(--warn)" hidden></p>
+    <p class="failure" hidden></p>
+  </article>
+</template>
+<dialog id="setup-dialog" aria-labelledby="setup-title">
+  <form id="setup">
+    <div class="heading"><h2 id="setup-title">New sample from CryoSPARC</h2>
+      <p class="sub" id="setup-hint">Load a small set of micrographs for interactive YOLO training.</p></div>
+    <fieldset>
+      <label id="bridge-label" hidden>Data source<select id="bridge">
+        <option value="cryosparc">CryoSPARC</option><option value="relion">RELION</option>
+      </select></label>
+      <div id="sample-mode" role="radiogroup" aria-label="Sample type" hidden>
+        <label><input type="radio" id="mode-particle" name="mode" value="particle" checked>Single particles</label>
+        <label><input type="radio" id="mode-filament" name="mode" value="filament">Filaments</label>
+      </div>
+      <p id="filament-hint" class="sub" hidden>Trace the first image to train the detector. Check its predictions on the remaining images. Segment spacing defaults to half the filament width.</p>
+      <div class="inputs">
+        <div id="project-field">
+          <label>Project<input id="project" name="project" required placeholder="P1" pattern="P[0-9]+" role="combobox" aria-autocomplete="list" aria-controls="project-list" aria-expanded="false" autocomplete="off"></label>
+          <button type="button" id="show-projects" aria-label="Choose CryoSPARC project" aria-controls="project-list" title="Browse projects">▾</button>
+          <div role="listbox" id="project-list" aria-label="CryoSPARC projects" hidden></div>
+        </div>
+        <label class="full" hidden>RELION project directory<select id="relion-directory" disabled></select></label>
+        <label class="full" hidden>Micrograph job<select id="relion-jobs" required disabled></select>
+          <small id="relion-hint" role="status"></small>
+        </label>
+        <label class="job">Source job<input id="job" name="job" required placeholder="J9 or J9:exposures" pattern="J[0-9]+(:[A-Za-z0-9_.\-]+)?"></label>
+        <label class="size"><span id="size-label">Particle diameter (Å)</span><input id="diameter-A" name="diameter_A" type="number" step="any" min="0.01" required placeholder="e.g. 250"></label>
+        <label class="size" id="spacing-label" hidden>Segment spacing (Å)<input id="spacing-A" name="spacing_A" type="number" step="any" min="0.01" required disabled placeholder="Half the width"></label>
+        <label>Sample name
+          <input id="sample-name" name="name" required maxlength="48" pattern="[A-Za-z0-9_\-]{1,48}" placeholder="e.g. my_sample" title="Use letters, digits, hyphens or underscores." autocomplete="off">
+        </label>
+        <label>Sample images<input name="fields" id="field-count" type="number" required min="1" max="32" value="8"></label>
+        <label>Available for training<input name="training" id="train-count" type="number" required min="1" max="8" value="1"></label>
+        <label class="full" hidden>Skip before sample<input id="relion-offset" type="number" required disabled min="0" value="0"><small>Production runs start at the first micrograph.</small></label>
+        <label id="large-label" class="full check" hidden><input type="checkbox" id="allow-large">Allow more than 32 images</label>
+        <small id="large-note" class="note" hidden>Up to <span id="sample-limit"></span> images. Larger samples may load more slowly or need coarser sampling.</small>
+      </div>
+      <div id="source-check" class="row" hidden>
+        <button id="check-source" type="button">Check source</button>
+        <button id="preview-images" type="button" hidden>Preview images</button>
+        <small id="check-note">Read-only metadata check. Image files are read when you load the sample.</small>
+        <div class="row" id="selection-summary" hidden>
+          <strong id="selected-count"></strong>
+          <button type="button" id="reset-gallery" class="push">Reset selection</button>
+        </div>
+      </div>
+      <div id="source-preview" role="status" hidden>
+        <div class="row"><strong id="source-kind"></strong><a id="source-link" class="external push" target="_blank" rel="noopener noreferrer" hidden></a></div>
+        <dl class="metrics">
+          <div><dt>Micrographs</dt><dd id="source-count"></dd></div>
+          <div><dt>Width × height</dt><dd id="source-shape"></dd></div>
+          <div><dt>Native pixel</dt><dd id="source-pixel"></dd></div>
+          <div><dt>Working pixel</dt><dd id="source-grid"></dd></div>
+        </dl>
+        <p class="sub" id="source-outputs"></p>
+        <p class="sub" id="source-split"></p>
+        <p class="sub" id="source-masks" hidden></p>
+        <p class="sub" id="source-references" hidden></p>
+        <p id="pretrain-plan" hidden></p>
+        <p class="sub" id="source-inspect"></p>
+        <ul id="source-warnings" hidden></ul>
+      </div>
+      <details id="optional">
+        <summary>Advanced · image sources, masks and reference picks</summary>
+        <div class="inputs">
+          <label class="full check" id="auto-denoised-label" hidden><input id="auto-denoised" type="checkbox" checked>Use denoised images automatically when the source provides them</label>
+          <label class="full check" id="auto-masks-label" hidden><input id="auto-masks" type="checkbox" checked>Use available CryoSPARC junk masks as training negatives</label>
+          <label class="third">Denoised job<input id="denoised" name="denoised" placeholder="Override" pattern="J[0-9]+(:[A-Za-z0-9_.\-]+)?"></label>
+          <label class="third">Junk masks<input id="masks" name="masks" placeholder="Override" pattern="J[0-9]+(:[A-Za-z0-9_.\-]+)?"></label>
+          <label class="third">Reference picks<input id="references" name="references" placeholder="J12" pattern="[Jj][0-9]+(:[A-Za-z0-9_.\-]+)?"></label>
+          <label class="full check" hidden><input id="pretrain" type="checkbox" disabled>Pretrain YOLO from reference picks</label>
+          <label class="full" hidden>Particle centres
+            <select id="pretrain-centres" disabled>
+              <option value="stored">Stored positions</option>
+              <option value="2D">Apply 2D alignment shifts</option>
+              <option value="3D">Apply 3D alignment shifts</option>
+            </select>
+            <small>Use stored positions if particles have already been recentered.</small>
+          </label>
+          <label class="full check" hidden><input id="match-training" type="checkbox" disabled>Choose training images with reference picks</label>
+          <small id="reference-hint" class="full" hidden>After loading, use Import training picks… to review and recenter picks before teaching.</small>
+          <label>Skip before sample<input name="offset" id="offset" type="number" required min="0" value="0"><small>Batch runs start at the first image.</small></label>
+        </div>
+      </details>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="actions"><button class="cancel" type="button">Cancel</button><button id="prepare" class="primary">Load sample</button></div>
+    </fieldset>
+  </form>
+</dialog>
+<dialog id="micrographs" aria-labelledby="gallery-title" aria-describedby="gallery-help">
+  <div class="heading">
+    <div class="row">
+      <div>
+        <h2 id="gallery-title">Choose micrographs</h2>
+        <p id="gallery-source"></p>
+      </div>
+      <button type="button" id="shuffle" class="push">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5h2c6 0 6 10 12 10h2m-3-3 3 3-3 3M2 15h2c2 0 3-1 4-2.5M12 7.5C13 6 14 5 16 5h2m-3-3 3 3-3 3"/></svg>
+        Shuffle unpinned
+      </button>
+    </div>
+    <p id="gallery-help">Pin images to keep them when shuffling. Replace draws another image at random. Uncheck an image to leave it out.</p>
+    <p id="gallery-status" role="status" hidden></p>
+    <p class="form-error" role="alert" hidden></p>
+  </div>
+  <div id="micrograph-grid" role="group" aria-label="Micrographs in sample order"></div>
+  <div class="actions" id="gallery-actions">
+    <div id="gallery-selection" aria-live="polite"></div>
+    <button type="button" id="gallery-back" class="cancel">Back to setup</button>
+    <button type="button" id="gallery-load" class="primary">Load sample</button>
+  </div>
+</dialog>
+<dialog id="gallery-zoom" aria-labelledby="zoom-index">
+  <div class="row"><strong id="zoom-index"></strong><button type="button" class="cancel push">Close</button></div>
+  <img alt="Enlarged micrograph preview">
+</dialog>
+<template id="micrograph-card">
+  <div class="micrograph">
+    <div class="row">
+      <label class="check"><input class="include-image" type="checkbox" checked><span></span></label>
+      <span class="micrograph-df" hidden></span>
+      <span class="badge push"></span>
+    </div>
+    <button class="micrograph-image" type="button"><span>Loading…</span><img alt="" loading="lazy" decoding="async"></button>
+    <div class="row micrograph-bar">
+      <button type="button" class="pin-image" aria-pressed="false">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 6 6-2 2-1-1-4 4-.5 3.5-7-7L7 9l4-4-1-1ZM7 13l-5 5"/></svg>
+        <span>Pin</span>
+      </button>
+      <small hidden></small>
+      <button type="button" class="replace-image push">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10a7 7 0 1 0 2-5L3 7m0-5v5h5"/></svg>
+        <span>Replace</span>
+      </button>
+    </div>
+  </div>
+</template>
+<dialog id="launch-dialog" aria-labelledby="launch-title">
+  <form id="launch-form">
+    <div class="heading"><h2 id="launch-title">New production run</h2><p class="sub" id="launch-source"></p></div>
+    <fieldset>
+      <div id="launch-preview">
+        <div class="row"><strong id="launch-model"></strong><span class="badge" id="launch-input"></span></div>
+        <p class="sub" id="launch-summary"></p>
+        <p class="sub" id="launch-info"></p>
+      </div>
+      <div class="inputs">
+        <label class="full" hidden>Species to export<select id="run-species" disabled required></select>
+          <small>One species per run. Choose Run YOLO again for a separate set of picks.</small>
+        </label>
+        <label class="full">Run name<input id="run-name" name="name" maxlength="48" pattern="[A-Za-z0-9_\-]{1,48}" required title="Use letters, digits, hyphens or underscores." autocomplete="off"></label>
+        <label class="full" hidden>RELION micrograph job<select id="relion-run" disabled required></select></label>
+        <label>Micrograph job<input id="run-job" name="job" required pattern="J[0-9]+(:[A-Za-z0-9_.\-]+)?"></label>
+        <label id="run-denoised-label">Denoised job<input id="run-denoised" name="denoised" pattern="J[0-9]+(:[A-Za-z0-9_.\-]+)?"></label>
+        <label><span id="run-cutoff-label">Export cutoff</span><input id="run-threshold" name="threshold" required type="number" min="0" max="1" step="0.01"></label>
+        <label id="limit-label">Image limit (optional)<input id="run-limit" type="number" min="1" step="1" placeholder="All micrographs"></label>
+        <button type="button" class="full" id="use-preview-cutoff" hidden>Use preview cutoff</button>
+        <label class="full" id="run-power-label" hidden>CryoSPARC Local Power
+          <select id="run-power" aria-describedby="run-power-note launch-mapping" disabled>
+            <option value="density">Candidate density within this species</option>
+            <option value="score_gap">Species score gap</option>
+          </select>
+          <small id="run-power-note" hidden></small>
+        </label>
+      </div>
+      <div class="row" id="run-exclusive-controls" hidden>
+        <label class="check"><input id="run-exclusive" type="checkbox" disabled>Exclusive species</label>
+        <label id="run-gap-setting" hidden>Min. gap
+          <input id="run-min-score-gap" type="range" min="0" max="1" step=".01" value=".05" disabled
+            aria-label="Minimum species score gap for export" aria-describedby="run-gap-note">
+          <output id="run-gap-value" for="run-min-score-gap">0.05</output>
+        </label>
+        <small id="run-gap-note" hidden>Only export picks that beat the strongest nearby competitor by at least this gap. Hidden species and scores below their cutoffs still compete. Ties are excluded.</small>
+      </div>
+      <label id="run-ranking-label" class="check" hidden>
+        <input id="run-ranking" type="checkbox" disabled>
+        <span>Use combined scores (slower) <small id="rank-factors"></small></span>
+      </label>
+      <div id="run-check" hidden>
+        <div class="row">
+          <button id="check-run-source" type="button">Check run source</button>
+          <small id="run-source-note"></small>
+        </div>
+        <div id="run-source-preview" class="notice" role="status" hidden></div>
+      </div>
+      <div id="destination">
+        <label class="check" id="relion-write-option" hidden><input id="relion-write" type="checkbox" disabled> Create an External job in the original RELION project</label>
+        <label class="check" id="monitor-option"><input id="monitor" type="checkbox"><span id="monitor-text">Monitor in CryoSPARC and save picks there</span></label>
+        <label id="monitor-workspace">Destination workspace<input id="run-workspace" name="workspace" placeholder="W1" pattern="W[0-9]+" autocomplete="off"></label>
+        <p class="sub" id="launch-hint"></p>
+      </div>
+      <div id="filament-axes" role="group" aria-label="CryoSPARC Inspect axes" hidden>
+        <label>CryoSPARC NCC<select id="filament-ncc" name="filament_ncc" aria-describedby="launch-mapping" disabled></select></label>
+        <button type="button" id="swap-filament-axes" title="Swap NCC and Local Power" aria-label="Swap NCC and Local Power">⇄</button>
+        <label>Local Power<select id="filament-power" name="filament_power" aria-describedby="launch-mapping" disabled></select></label>
+      </div>
+      <p class="sub" id="launch-mapping" aria-live="polite"></p>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="actions"><button class="cancel" type="button">Cancel</button><button id="launch" class="primary">Start run</button></div>
+    </fieldset>
+  </form>
+</dialog>
+<dialog id="publish-dialog" aria-labelledby="publish-title">
+  <form id="publish-form">
+    <div class="heading"><h2 id="publish-title">Publish picks</h2><p class="sub" id="publish-source"></p></div>
+    <fieldset>
+      <label>Destination workspace<input id="workspace" name="workspace" required placeholder="W1" pattern="W[0-9]+" autocomplete="off"></label>
+      <p id="publish-message" class="sub"></p>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="actions">
+        <button class="cancel" type="button">Cancel</button>
+        <button class="primary">Review destination</button>
+      </div>
+    </fieldset>
+  </form>
+</dialog>
+<dialog id="commit-dialog" aria-labelledby="commit-title">
+  <div class="heading"><h2 id="commit-title"></h2></div>
+  <div class="inset">
+    <p id="commit-summary" class="confirm"></p>
+    <p class="form-error" role="alert" hidden></p>
+    <div class="actions" style="justify-content:flex-end;margin-top:16px">
+      <button class="cancel" autofocus>Cancel</button><button id="confirm" class="primary"></button>
+    </div>
+  </div>
+</dialog>
+<script>
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const set = (el,text) => { if (el.textContent !== String(text)) el.textContent = text; };
+const put = (id,text) => set($(id),text);
+const show = (el,text) => { set(el,text || ''); el.hidden = !text; };
+const flag = (el,text,tone) => { set(el,text); el.dataset.tone = tone; };
+const count = n => Number.isFinite(n) ? n.toLocaleString('en-US') : '—';
+const score = n => Number.isFinite(n) ? n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:10}) : '—';
+// Names for historical runs only. New samples use YOLO for particles and filaments.
+const legacyReviewNames = {dinov2:'DINOv2 ViT-S/14', dinov3:'DINOv3 ConvNeXt-Tiny'};
+const teachingEngines = {unet:'U-Net',template:'Templates',yolo:'YOLO'};
+const isTeach = mode => Object.hasOwn(teachingEngines,mode);
+const teachName = mode => teachingEngines[mode];
+const inputName = name => name==='denoised' ? 'Denoised' : 'Original (raw)';
+const modelKey = u => u && JSON.stringify([u.version,u.input,u.model_id,u.highpass,u.pu_count,u.species,u.species_counts]);
+const filamentSetup=() => !$('sample-mode').hidden && $('mode-filament').checked;
+const filamentReady=f=>Boolean(f?.method==='yolo' && f.trained_count>0 && !f.busy && !f.pending && f.model_id);
+const filamentName=f=>f?.method==='yolo'?'Filament YOLO':f?.method==='cnn'?'Filament CNN':'Filament filter';
+const traceAxes={
+  confidence:{title:'Confidence',label:'trace confidence (0–1)',tip:'Raise the lower bound to remove low-confidence traces.'},
+  arc_length_A:{title:'Length (Å)',label:'whole filament length (Å)',tip:'Raise the lower bound to discard short traces. 500 Å = 50 nm.'},
+  curvature:{title:'Curvature',label:'curvature (°/100 nm)',tip:'Lower the upper bound to limit total absolute turning per 100 nm.'},
+  wiggle:{title:'Wiggle',label:'wiggle (°/100 nm)',tip:'Lower the upper bound to limit excess turning beyond a consistent bend.'}
+};
+const minLength=f=>f.min_length_A ?? 0;
+const joinSummary=f=>f.join?.enabled ?
+  'Join fragments · Gap ≤ '+f.join.max_gap+' widths · Stiffness '+f.join.stiffness+'×' : 'Joining off';
+function sameJoins(a,b) {
+  if (!a?.enabled || !b?.enabled) return !a?.enabled && !b?.enabled;
+  return a.max_gap===b.max_gap && a.stiffness===b.stiffness;
+}
+const filamentScores=r=>'NCC = '+(traceAxes[r.filament_ncc ?? 'confidence']?.label ?? 'unknown')+
+  ' · Local Power = '+(traceAxes[r.filament_power]?.label ?? 'local image power (relative variance)');
+const axisPair=()=>({filament_ncc:$('filament-ncc').value,filament_power:$('filament-power').value});
+function selectAxes(ncc,power) {
+  for (const [id,key] of [['filament-ncc',ncc],['filament-power',power]]) {
+    $(id).value=key;
+    $(id).dataset.previous=key;
+  }
+  launchOptions();
+}
+for (const [id,other,initial] of [['filament-ncc','filament-power','confidence'],['filament-power','filament-ncc','arc_length_A']]) {
+  const select=$(id);
+  for (const [key,item] of Object.entries(traceAxes)) select.add(new Option(item.title,key,key===initial,key===initial));
+  select.onchange=()=>{
+    if (select.value===$(other).value) $(other).value=select.dataset.previous;
+    selectAxes($('filament-ncc').value,$('filament-power').value);
+  };
+}
+$('swap-filament-axes').onclick=()=>selectAxes($('filament-power').value,$('filament-ncc').value);
+const filamentSummary=f=>['Revision '+f.version,f.model_id?.slice(0,12),
+  f.start_model && 'Base '+f.start_model.slice(0,12),
+  count(f.trained_count)+(f.trained_count===1?' training trace':' training traces'),
+  f.method==='yolo' && joinSummary(f),
+  f.min_length_A!=null && 'Minimum length '+f.min_length_A+' Å'].filter(Boolean).join(' · ');
+const filterSummary = u => typeof u?.highpass==='boolean' ? 'Remove background '+(u.highpass?'on':'off') : '';
+const gapSummary = u => u.min_score_gap!=null ? 'Exclusive species · Min. gap '+score(u.min_score_gap) : '';
+const modelSummary = u => ['Teach v'+u.version,u.model_id?.slice(0,12),
+  u.species_name && 'Joint YOLO · '+u.species_name,
+  u.species?.length ? 'Joint YOLO · '+u.species.length+' species' : u.diameter && Number(u.diameter.toPrecision(7))+' Å',
+  u.preview_only ? 'Saved weights unchanged' : u.start_model && 'Fine-tuned from '+u.start_model.slice(0,12),
+  u.pu_count && 'Sparse labels (PU) · '+count(u.pu_count)+' expected / image',
+  filterSummary(u),gapSummary(u),u.angles && count(u.angles)+' angles'].filter(Boolean).join(' · ');
+const labelSummary = (u,ranking=u.ranking) => u.preview_only ? (ranking?.includes('C') ?
+  'Using saved detector weights. Rejections adjust combined scores. Add a centre to fine-tune the detector.' :
+  'Using the saved model unchanged. Add a centre to train with local corrections.') :
+  [u.species_positives && count(u.species_positives)+' labelled for this species',
+  count(u.positives)+(u.positives===1?' centre':' centres')+(u.species_positives || u.species?.length?' total':''),count(u.negatives)+' rejected',
+  u.junk_fields && 'Junk masks on '+count(u.junk_fields)+(u.junk_fields===1?' image':' images'),
+  u.stroke_templates && count(u.stroke_templates)+(u.stroke_templates===1?' brush template':' brush templates'),
+  u.strokes && count(u.strokes)+(u.strokes===1 ? ' stroke' : ' strokes'),u.fields && count(u.fields)+(u.fields===1?' training image':' training images')].filter(Boolean).join(' · ');
+const densityMapping='Local Power = NCC-weighted candidate density (50 ≈ one effective neighbour)';
+const powerGapMapping='NCC = species confidence (0–1) · Local Power ≈ 100 + 100 × (species score − strongest rival score). '+
+  'In Inspect, set minimum power to 100 for winners only, 105 for a gap ≥ 0.05 or 110 for ≥ 0.10. '+
+  'Lower the minimum to recover ambiguous picks. Keep the upper limit at maximum.';
+const overlapMapping='Local Power = 1 + 99 × overlap (1 clean, 100 crowded)';
+const nccMapping=(mode,ranking)=>ranking?'NCC = combined score (0–1) · Cutoff uses YOLO confidence':
+  mode==='template'?'NCC = template score after rejection penalties (0–1)':
+  mode==='yolo'?'NCC = YOLO confidence (0–1)':'NCC = centre score (0–1)';
+const linked = run => Boolean(run.workspace || run.cs_job);
+const running = run => ['queued','running'].includes(run.status);
+const currentRun = name => state.runs.find(r => r.name===name);
+const projectName = p => p.project==='.' ? state.relion || '.' : p.project;
+const sampleKey = s => s && JSON.stringify([s.name,s.project,s.version]);
+const forms = [...document.forms];
+let state=null, sending=false, stale=false, request=0, timer, staged, snapshot, target;
+let requestMessage='', savedList='', localError='', launchMode='', probeRequest=null, suggestedName='', customSpacing=false;
+let openAfterPretrain=null;
+let runProbe=null,previousJob='',checkedSample=null,checkedRun=null;
+let reviewedCutoffs=null;
+const incoming=new URLSearchParams(location.search);
+let openIncoming=isTeach(incoming.get('run')) || incoming.get('run')==='filament';
+const cards = new Map();
+function link(a,url,label) {
+  a.hidden = !/^https?:\/\//i.test(url);
+  if (a.hidden) a.removeAttribute('href');
+  else { a.href = url; set(a,label+' ↗'); }
+}
+function duration(seconds) {
+  if (!Number.isFinite(seconds)) return '—';
+  const n = Math.floor(seconds), part = x => String(x).padStart(2,'0');
+  return (n>=3600 ? Math.floor(n/3600)+':' : '')+part(Math.floor(n/60)%60)+':'+part(n%60);
+}
+
+function runCard(r,locked) {
+  let el = cards.get(r.name);
+  if (!el) {
+    el = $('run-template').content.firstElementChild.cloneNode(true);
+    el.dataset.name = r.name;
+    cards.set(r.name,el);
+    el.querySelector('.control').onclick = () => manage(currentRun(r.name));
+    el.querySelector('.publish').onclick = () => publish(currentRun(r.name));
+    el.querySelector('.inspect').onclick = () => inspect(currentRun(r.name));
+    el.querySelector('.download').href = '/api/download?name='+encodeURIComponent(r.name);
+  }
+  const q = sel => el.querySelector(sel), complete = r.status==='completed';
+  set(q('h3'),r.name);
+  const status = r.status==='verifying' ? 'Verifying output' : r.status[0].toUpperCase()+r.status.slice(1);
+  flag(q('.badge'),status,complete || running(r) ? 'active' : r.status);
+  const teach=isTeach(r.encoder),filament=r.encoder==='filament';
+  const meta = [r.job,r.denoised && 'Denoised '+r.denoised,
+    filament ? 'Frozen '+filamentName(r) : teach ? 'Frozen '+teachName(r.encoder) : 'Review · '+(legacyReviewNames[r.encoder] ?? 'CNN'),
+    teach || filament ? inputName(r.input) : r.model,teach && modelSummary(r),
+    filament && filamentSummary(r),filament && r.diameter && 'Width '+r.diameter+' Å',
+    filament && r.spacing_A && 'Spacing '+r.spacing_A+' Å','Cutoff '+score(r.threshold)].filter(Boolean);
+  if (teach) meta.push(labelSummary(r));
+  if (filament && Number.isFinite(r.tracks)) meta.push(count(r.tracks)+(r.tracks===1?' trace':' traces'));
+  if (r.strong) meta.push('Strong corrections (' + count(r.strong_used) + (r.strong_used===1 ? ' rejection)' : ' rejections)'));
+  if (r.limit) meta.push('First '+count(r.limit)+' images');
+  if (linked(r)) meta.push('CryoSPARC '+[r.workspace,r.cs_job].filter(Boolean).join(' / '));
+  if (r.inspect_job) meta.push(['Inspect '+r.inspect_job,r.inspect_status].filter(Boolean).join(' · '));
+  set(q('.sub'),meta.join(' · '));
+  q('.sub').title=teach || filament ? r.model_id || '' : '';
+  const native=r.relion_job;
+  const star=q('.star-download');
+  star.hidden=!complete || !r.relion_output;
+  if (!star.hidden) star.href='/api/relion-download?'+new URLSearchParams({name:r.name,sample:state.sample.name});
+  set(q('.download'),r.bridge==='relion'?'JSONL':'Download');
+  q('.manual').hidden=!native?.manualpick;
+  if (native?.manualpick) set(q('.manual code'),native.manualpick.join(' '));
+  let relionHelp=native ? 'Open '+native.coordinates+' in ManualPick. In Extract use this coordinate list with '+(native.source||r.job)+'. Filter by FOM to adjust the score cutoff.' :
+    r.relion_output && 'For manual import, unzip in the RELION project and use '+r.relion_output.portable+' with '+r.job+' in Extract.';
+  if (relionHelp && filament) relionHelp+=' These are individual segments. Enable helical extraction, set the outer diameter to '+r.diameter+' Å and leave tube start/end coordinates off. Use bimodal priors for unknown polarity. RELION can skip boxes that cross an image edge. Edit tube geometry in Live Picker.';
+  show(q('.score-mapping'),r.bridge==='relion' ? relionHelp : r.score_gap_power ? powerGapMapping :
+    filament ? filamentScores(r)+(r.filament_power==='arc_length_A' ? '. Raise the Local Power lower bound to discard short traces. 500 Å = 50 nm.' : '') : [r.scored && nccMapping(r.encoder,r.ranking),
+    r.density && (r.weighted ? densityMapping+(r.species_name?' within this species':'') : 'Local Power = distance-weighted density (50 ≈ one effective neighbour)'),
+    r.overlap && overlapMapping].filter(Boolean).join(' · '));
+  const bar = q('progress');
+  if (r.total>0) { bar.max = r.total; bar.value = r.done; }
+  else bar.removeAttribute('value');
+  const fraction = r.total>0 ? ' / '+count(r.total)+' · '+Math.floor(100*r.done/r.total)+'%' : '';
+  set(q('.progress-label'),count(r.done)+fraction);
+  set(q('.count-title'),filament?'Segments':'Particle picks');
+  set(q('.picks'),count(r.picks));
+  set(q('.rate'),r.rate>0 ? r.rate.toFixed(2)+' mic/s' : '—');
+  set(q('.elapsed'),duration(r.seconds));
+  const control = q('.control');
+  control.hidden = !running(r) && !['paused','failed'].includes(r.status);
+  set(control,(running(r) ? 'Pause' : 'Resume')+(linked(r) ? '…' : ''));
+  control.disabled = sending || stale || (!running(r) && locked) || (linked(r) && !state.connected);
+  q('.download').hidden = !complete;
+  const relion=r.bridge==='relion';
+  set(q('.publish'),relion ? 'Create RELION job…' : 'Publish…');
+  q('.publish').hidden = !complete || (relion ?
+    !r.relion_output || !!native || !state.sample.source_available || !!state.sample.relion_warning : linked(r) || Boolean(r.published));
+  q('.publish').disabled = locked || (!relion && !state.connected);
+  link(q('.job-link'),r.job_url,(running(r) || r.status==='verifying' ? 'Monitor ' : 'Open ')+(r.cs_job || r.published || 'job'));
+  const inspectLabel=filament?'Inspect segments':'Inspect picks';
+  link(q('.inspect-link'),r.inspect_url,inspectLabel+(r.inspect_job ? ' · '+r.inspect_job : ''));
+  q('.inspect-link').title=q('.inspect').title=r.score_gap_power?powerGapMapping:'';
+  set(q('.inspect'),inspectLabel+'…');
+  q('.inspect').hidden = !complete || !r.can_inspect || Boolean(r.inspect_job || r.inspect_url);
+  q('.inspect').disabled = locked || !state.connected;
+  show(q('.published'),native ? 'RELION · '+native.coordinates : r.published && 'Published · '+r.published);
+  show(q('.inspect-warning'),r.relion_advice || r.inspect_warning);
+  show(q('.failure'),r.error || (r.relion_error && 'RELION job unconfirmed. '+r.relion_error));
+  return el;
+}
+
+function render() {
+  if (!state) return;
+  const {sample:s,samples,connected,busy,runs} = state;
+  const enabled=connected || !!state.relion;
+  const rel=s?.bridge==='relion';
+  const pickingRELION=relionSetup();
+  $('bridge-label').hidden=!(connected && state.relion);
+  $('filaments').hidden = state.filaments !== true || s?.mode==='filament';
+  const locked = sending || stale || Boolean(busy);
+  const instance=connected && state.web_url ? new URL(state.web_url).host : null;
+  const showRelion = state.relion && (s && !$('setup-dialog').open ? rel : pickingRELION);
+  flag($('connection'),stale ? 'Connection lost' : showRelion ? 'RELION · '+state.relion :
+    instance ? 'CryoSPARC · '+instance : connected ? 'CryoSPARC enabled' : 'Local mode',
+    stale ? 'failed' : enabled ? 'active' : '');
+  show($('busy'),sending ? requestMessage : busy);
+  const run=state.pretraining;
+  $('pretrain-status').hidden=!run;
+  if (run) {
+    const bar=$('pretrain-bar');
+    if (run.total) { bar.max=run.total; bar.value=run.done; }
+    else bar.removeAttribute('value');
+    put('pretrain-progress',[run.stopping?'Stopping…':run.phase,
+      run.total && count(run.done)+' / '+count(run.total)+' micrographs',
+      run.target && count(run.target)+' picks',run.steps && count(run.steps)+' steps',
+      duration(run.seconds)].filter(Boolean).join(' · '));
+    $('cancel-pretrain').disabled=sending||stale||run.stopping||run.phase==='Saving model';
+  }
+  show($('error'),localError || state.error);
+  show($('result'),state.result);
+  $('offline').hidden = enabled;
+  $('switch').hidden = !samples.length && !s;
+  const list = JSON.stringify([samples,s?.name]);
+  if (savedList!==list) {
+    savedList = list;
+    $('saved').replaceChildren(...samples.map(name => new Option(name,name)));
+    if (s) $('saved').value = s.name;
+  }
+  $('open').disabled = locked || !$('saved').value || $('saved').value===s?.name;
+  $('saved').disabled = locked || !samples.length;
+  $('new-sample').disabled = !enabled || locked;
+  const inline = !s && !samples.length && enabled && !run;
+  $('setup-placeholder').hidden = !inline;
+  const parent = $(inline ? 'setup-placeholder' : 'setup-dialog');
+  if (parent !== $('setup').parentNode) parent.append($('setup'));
+  const hideMode=state.filament_mode!==true;
+  if ($('sample-mode').hidden!==hideMode) {
+    $('sample-mode').hidden=hideMode;
+    if (hideMode) $('mode-particle').checked=true;
+    setupLimits();
+  }
+  if(inline && !choicesLoaded) loadChoices();
+  $('source-check').hidden=!state.probe;
+  $('auto-denoised-label').hidden=!state.probe || pickingRELION;
+  $('auto-masks-label').hidden=!state.auto_masks || filamentSetup() || pickingRELION;
+  $('check-source').disabled=locked || !!probeRequest || !state.probe;
+  $('job').placeholder=state.probe?'J9, J10 or paste a job link':'J9 or J9:exposures';
+  put('setup-title',pickingRELION?'New sample from RELION':'New sample from CryoSPARC');
+  put('check-note',pickingRELION?'Checks the STAR file and image header. The project stays unchanged.':'Read-only metadata check. Image files are read when you load the sample.');
+  put('setup-hint',pickingRELION?'Choose the project folder and a job with aligned micrographs.':''
+    + (state.probe ?
+    'Train YOLO on aligned micrographs from any completed job. Paste a job link, or type or choose the project and enter a job ID.' :
+    'To train YOLO, enter a micrograph job ID or select a group such as J9:exposures.'));
+  for (const form of forms) {
+    form.querySelector('fieldset').disabled = sending;
+    form.querySelector('.primary').disabled = locked || (form!==$('launch-form') && !enabled);
+  }
+  galleryControls(locked || !enabled);
+  if (probeRequest) $('prepare').disabled=true;
+  $('check-run-source').disabled=locked || !(connected || rel) || !!runProbe;
+  if (runProbe) $('launch').disabled=true;
+  for (const el of document.querySelectorAll('.cancel')) el.disabled = sending;
+  $('confirm').disabled = (!connected && staged?.action!=='publish_relion') || stale || sending || (Boolean(busy) && staged?.action!=='pause');
+  $('active').hidden = $('production').hidden = !s;
+  put('local-note',rel ? (s.source_available?(s.relion_warning || 'Production runs can create an External job in this RELION project.'):'Reopen with the original RELION projects folder to run this sample.') : s ? 'Labels save locally. Publishing creates a new CryoSPARC external job.' :
+    samples.length ? 'Open a saved sample to continue.' : 'No active sample.');
+  if (!s) return;
+  const filament=s.mode==='filament',f=s.filament;
+  const pre=s.pretraining;
+  show($('pretrain-summary'),pre && ['Pretrained from '+pre.references,
+    count(pre.positives)+' picks on '+count(pre.fields)+' other micrographs',
+    count(pre.fit.steps)+' steps',pre.mask_failures && count(pre.mask_failures)+' masks skipped'].filter(Boolean).join(' · '));
+  put('sample',s.name);
+  link($('sample-job-link'),s.job_url,'Open source');
+  $('filament-row').hidden=$('spacing-metric').hidden=!filament;
+  put('diameter-title',filament?'Filament width':'Setup diameter');
+  if (filament) {
+    const ready=filamentReady(f), legacy=f?.trained_count && f.method!=='yolo';
+    put('spacing',s.spacing_A+' Å');
+    flag($('filament-ready'),f?.busy?'Fitting…':f?.pending||legacy?'Refit needed':ready?'Ready to run':'Needs training',ready?'active':'paused');
+    show($('filament-model'),f?.trained_count && [filamentName(f),filamentSummary(f),'Cutoff '+score(f.threshold)].join(' · '));
+    $('filament-model').title=f?.model_id || '';
+    put('filament-note',ready?'Review the predictions before running on the full job.':
+      f?.busy?'Fitting the detector to field 1.':legacy?'Open Trace & train and fit YOLO on your saved field 1 labels to start a new run.':
+      f?.pending?'Fit the updated field 1 labels to start a run.':
+      'Trace a filament on the first image, then fit YOLO.');
+    $('filament-review').classList.toggle('primary',!ready);
+    $('new-filament-run').disabled=locked||!ready||(rel&&!s.source_available);
+    $('new-filament-run').classList.toggle('primary',ready);
+  }
+  $('yolo-row').hidden=filament;
+  const y=s.yolo_available && s.yolo;
+  flag($('yolo-ready'),y?'Ready to run':s.yolo_available?'Needs preview':'Unavailable',
+       y?'active':s.yolo_available?'':'paused');
+  show($('yolo-model'),y && modelSummary(y)+' · '+inputName(y.input));
+  $('yolo-model').title=y?.model_id || '';
+  put('yolo-note',!s.yolo_available ? s.yolo_reason || 'Install YOLO on the picker server to train a detector.' :
+    y?.species?.length ? y.species.map((row,i)=>row.name+' ('+count(y.species_counts[i])+')').join(' · ') :
+    y ? labelSummary(y) : pre ? 'Open Train & preview to inspect suggestions and fine-tune on the reserved images.' :
+    'Mark particle centres or choose a saved model in Train & preview.');
+  const yoloView={sample:s.name,engine:'C'};
+  if (y) yoloView.input=y.input;
+  const importer=$('import-training');
+  importer.hidden=rel || filament || !(connected || s.saved_training_picks);
+  importer.title=s.saved_training_picks
+    ? 'Review '+count(s.saved_training_picks)+' saved reference picks on training images'
+    : 'Review particle centres from a CryoSPARC job before teaching';
+  importer.href='/teach?'+new URLSearchParams({...yoloView,import:1});
+  importer.setAttribute('aria-disabled',String(locked));
+  if (locked) importer.removeAttribute('href');
+  $('teach-yolo').href='/teach?'+new URLSearchParams(yoloView);
+  $('teach-yolo').classList.toggle('primary',!y && !!s.yolo_available);
+  put('teach-yolo',s.yolo_available?'Train & preview':'Open labels');
+  $('new-yolo-run').hidden=!y;
+  $('new-yolo-run').disabled=locked || !y || (rel && !s.source_available);
+  put('source',[rel?'RELION · '+projectName(s):s.project,s.job,s.denoised ? 'Denoised · '+s.denoised : 'Raw micrographs',
+    s.count && count(s.count)+' source images',s.can_inspect===true && 'Inspect eligible'].filter(Boolean).join(' · '));
+  show($('mask-summary'),[s.masks && 'Junk masks · '+s.masks,
+    Number.isInteger(s.mask_usable) && s.mask_usable+' of '+s.training+' training images with usable junk interiors',
+    ...(s.mask_warnings||[])].filter(Boolean).join(' · '));
+  put('diameter',s.diameter_A+' Å');
+  put('fields',count(s.fields));
+  put('training',count(s.training));
+  $('past-reviews').hidden=rel || filament || !s.reviewed || !connected;
+  put('past-review-count',count(s.reviewed)+' picks approved in the previous Review workspace');
+  $('publish-reviewed').disabled=locked || !connected || !s.reviewed || filament;
+  put('run-count',runs.length);
+  put('run-hint',filament?'Each run uses the fitted detector to trace filaments and place segments along them.':
+    'Each run uses a frozen copy of the YOLO model and its input settings.');
+  $('no-runs').hidden = Boolean(runs.length);
+  put('run-empty',rel ? 'Run on the full STAR file to generate coordinates for ManualPick and Extract.' : connected ? 'Start a run to track throughput, pause picking and monitor output here or in CryoSPARC.' :
+    'Results stay local. Download picks when the run finishes.');
+  for (const [name,el] of cards) if (!currentRun(name)) { el.remove(); cards.delete(name); }
+  runs.forEach((r,i) => {
+    const el = runCard(r,locked), at = $('runs').children[i];
+    if (el!==at) $('runs').insertBefore(el,at || null);
+  });
+}
+
+function errorAt(root,message) {
+  if (message && root===galleryDialog) message+=' To start over, go back to setup and reset the selection.';
+  const el = root?.querySelector('.form-error');
+  if (el) show(el,message);
+  else { localError = message; show($('error'),message); }
+}
+function validSnapshot(mode) {
+  if (!snapshot || !state.sample || (mode==='yolo' && !state.sample.yolo_available)) return false;
+  if (isTeach(mode) || mode==='filament') return snapshot[mode] && state.sample.name===snapshot.name &&
+    state.sample.project===snapshot.project && modelKey(snapshot[mode])===modelKey(state.sample[mode]) &&
+    (mode!=='filament' || (filamentReady(state.sample.filament) && state.sample.filament.threshold===snapshot.filament.threshold &&
+      minLength(state.sample.filament)===minLength(snapshot.filament) &&
+      sameJoins(state.sample.filament.join,snapshot.filament.join)));
+  return sampleKey(snapshot)===sampleKey(state.sample);
+}
+
+async function sync(payload=null,root=null) {
+  if (sending) return;
+  clearTimeout(timer);
+  const token = ++request;
+  if (payload) {
+    sending = true;
+    requestMessage = payload.pretrain ? 'Starting pretraining for '+payload.project+' / '+payload.job : payload.action==='prepare'
+      ? 'Preparing review images for '+projectName(payload)+' / '+payload.job+' · Sample '+payload.name
+      : payload.action==='open' ? 'Opening sample '+payload.name : 'Sending request…';
+    localError = '';
+    errorAt(root,'');
+    render();
+  }
+  try {
+    const opts = payload ? {
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)
+    } : {cache:'no-store'};
+    const res = await fetch('/api/hub',opts);
+    const body = await res.json();
+    if (token!==request) return;
+    if (!res.ok) {
+      if (!payload) throw new Error(body.error || 'Unable to read sample status.');
+      errorAt(root,body.error || 'The operation could not be completed.');
+      return;
+    }
+    // Older workers can stay up during an active fit. Keep the submitted
+    // source on this tab until that worker clears its generic busy message.
+    const legacyLoad = body.busy==='Preparing review images' || body.busy==='Opening sample';
+    const previous = history.state?.pickerLoad;
+    if (legacyLoad && payload && ['prepare','open'].includes(payload.action)) {
+      history.replaceState({...history.state,pickerLoad:{busy:body.busy,title:requestMessage}},'');
+      body.busy=requestMessage;
+    } else if (legacyLoad && previous?.busy===body.busy) {
+      body.busy=previous.title;
+    } else if (previous) {
+      history.replaceState({...history.state,pickerLoad:null},'');
+    }
+    // The server advertises optional capabilities on GET. Keep those flags across edits.
+    if (payload) for (const key of ['filaments','filament_mode','probe','auto_masks','gallery','max_sample_images']) if (!(key in body)) body[key]=state?.[key];
+    const newLimit=!state || body.max_sample_images!==state?.max_sample_images;
+    if(!state) $('bridge').value=body.relion && (!body.connected || body.sample?.bridge==='relion')?'relion':'cryosparc';
+    state = body;
+    if (newLimit) setupLimits();
+    stale = false;
+    show($('network'),'');
+    if (payload) {
+      for (const el of [...document.querySelectorAll('dialog[open]')].reverse()) el.close();
+      if (payload.action==='prepare' && !body.error) {
+        openAfterPretrain=payload.pretrain ? payload.name : null;
+        const sourceMode=$('bridge').value;
+        $('setup').reset();
+        $('bridge').value=sourceMode;
+        choicesLoaded=false;
+        clearOutputs($('setup'));
+        clearProbe();
+        suggestedName='';
+        customSpacing=false;
+        setupLimits();
+      }
+    }
+    put('synced','Updated '+new Date().toLocaleTimeString());
+  } catch (err) {
+    if (token!==request) return;
+    stale = true;
+    const message = 'Unable to reach the picker. Retrying automatically. '+err.message;
+    show($('network'),message);
+    if (payload) errorAt(root,'The request status is unknown. Check the dashboard before retrying.');
+    if (!state) flag($('connection'),'Connection lost','failed');
+  } finally {
+    if (token===request) {
+      sending = false;
+      render();
+      if (openAfterPretrain && !stale && !state?.busy) {
+        const name=openAfterPretrain;
+        openAfterPretrain=null;
+        if (!state?.error && state?.sample?.name===name && state.sample.pretraining)
+          location.assign($('teach-yolo').href);
+      }
+      if (openIncoming && state && !stale) openTeachLink();
+      timer = setTimeout(() => sync(),document.hidden ? 6000 : 2000);
+    }
+  }
+}
+
+$('refresh').onclick = () => sync();
+document.addEventListener('visibilitychange',() => { if (!document.hidden) sync(); });
+$('saved').onchange = render;
+$('open').onclick = () => sync({action:'open',name:$('saved').value});
+for (const btn of document.querySelectorAll('.cancel')) btn.onclick = () => btn.closest('dialog').close();
+for (const dialog of document.querySelectorAll('dialog')) {
+  dialog.oncancel = e => { if (sending) e.preventDefault(); };
+}
+for (const input of document.querySelectorAll('input[pattern]')) {
+  if (input.name==='name') continue;
+  input.onchange = () => { input.value = input.value.trim().replace(/^[pjw]/,c => c.toUpperCase()); };
+}
+
+let choicesLoaded=false,choicesRequest=0,projects=[],projectNotice='',highlight=-1;
+const relionSetup=()=>Boolean(state?.relion && $('bridge').value==='relion');
+const projectBox=$('project'), projectList=$('project-list');
+async function choices(action,project) {
+  const response=await fetch('/api/hub',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({action,project})});
+  const data=await response.json();
+  if (!response.ok || data.error) throw new Error(data.error || 'Could not list data sources.');
+  return data;
+}
+function closeProjects() {
+  projectList.hidden=true;
+  projectBox.setAttribute('aria-expanded','false');
+  projectBox.removeAttribute('aria-activedescendant');
+  highlight=-1;
+}
+function displayProjects(query='') {
+  closeProjects();
+  projectList.replaceChildren();
+  projectList.dataset.query=query;
+  for(const {project,title} of projects) {
+    const label=title?project+' · '+title:project;
+    if(!label.toLowerCase().includes(query.trim().toLowerCase()))continue;
+    const opt=document.createElement('div');
+    opt.id='project-option-'+project;
+    opt.setAttribute('role','option');
+    opt.textContent=label;
+    opt.onmousedown=e=>e.preventDefault();
+    opt.onclick=()=>{
+      projectBox.value=project;
+      projectBox.dispatchEvent(new Event('input',{bubbles:true}));
+      closeProjects();
+      $('job').focus();
+    };
+    projectList.append(opt);
+  }
+  if (!projectList.childElementCount) {
+    const info=document.createElement('small');
+    info.textContent=projectNotice || 'No matches. You can still type the project ID.';
+    projectList.append(info);
+  }
+  projectList.hidden=false;
+  projectBox.setAttribute('aria-expanded','true');
+}
+$('show-projects').onclick=()=>{
+  projectBox.focus();
+  if (projectList.hidden) displayProjects(); else closeProjects();
+};
+projectBox.addEventListener('input',()=>displayProjects(projectBox.value));
+projectBox.addEventListener('keydown',e=>{
+  if (e.key==='Escape' && !projectList.hidden) {
+    e.preventDefault();closeProjects();return;
+  }
+  if (!projectList.hidden && e.key==='Enter' && highlight>=0) {
+    e.preventDefault();projectList.children[highlight].click();return;
+  }
+  if (!['ArrowDown','ArrowUp'].includes(e.key))return;
+  e.preventDefault();
+  if (projectList.hidden) displayProjects();
+  const options=projectList.querySelectorAll('[role=option]');
+  if (!options.length)return;
+  if (highlight>=0) options[highlight].setAttribute('aria-selected','false');
+  highlight=e.key==='ArrowDown'?(highlight+1)%options.length:highlight<=0?options.length-1:highlight-1;
+  options[highlight].setAttribute('aria-selected','true');
+  projectBox.setAttribute('aria-activedescendant',options[highlight].id);
+  options[highlight].scrollIntoView({block:'nearest'});
+});
+$('project-field').onfocusout=e=>{
+  if (!$('project-field').contains(e.relatedTarget)) closeProjects();
+};
+document.addEventListener('pointerdown',e=>{
+  if (!$('project-field').contains(e.target)) closeProjects();
+});
+function relionName(){
+  const job=$('relion-jobs').value, folder=$('relion-directory').value;
+  if(!job)return;
+  const basename=folder==='.'?state.relion:folder.split('/').at(-1);
+  suggestName(basename+'_'+(job.match(/job[0-9]+/)?.[0]||job.split('/').at(-1).slice(0,-5)));
+}
+async function loadChoices(dir='.') {
+  choicesLoaded=true;
+  const request=++choicesRequest;
+  closeProjects();
+  if (!relionSetup()) {
+    if (!state.connected)return;
+    projects=[];
+    projectNotice='Loading projects…';
+    try {
+      const data=await choices('projects');
+      if(request!==choicesRequest)return;
+      projects=data.projects||[];
+      projectNotice='';
+    } catch {
+      if(request!==choicesRequest)return;
+      projectNotice='Project list unavailable. Type the ID to continue.';
+    }
+    if(!projectList.hidden)displayProjects(projectList.dataset.query);
+    return;
+  }
+  const folders=$('relion-directory'),jobs=$('relion-jobs');
+  jobs.replaceChildren(new Option('Reading project…',''));
+  folders.replaceChildren(new Option(dir==='.'?state.relion:dir,dir));
+  put('relion-hint','Looking for micrograph STAR files…');
+  try {
+    const data=await choices('relion_jobs',dir);
+    if(request!==choicesRequest)return;
+    const here=data.project,parts=here==='.'?[]:here.split('/');
+    const current=parts.length?state.relion+' / '+here:state.relion;
+    folders.replaceChildren(new Option(current,here));
+    while(parts.length){
+      parts.pop();
+      folders.add(new Option('↑ '+(parts.at(-1)||state.relion),parts.join('/')||'.'));
+    }
+    for(const sub of data.directories)
+      folders.add(new Option('↳ '+sub, here==='.'?sub:here+'/'+sub));
+    const available=data.jobs.length;
+    jobs.replaceChildren(new Option(available?'Choose a micrograph STAR file…':'No micrograph jobs here',''));
+    for(const {job,label} of data.jobs)jobs.add(new Option(label,job));
+    if(available===1){jobs.selectedIndex=1;relionName();}
+    put('relion-hint',available?'Use aligned micrographs, for example from CtfFind or MotionCorr.':
+      'Choose the directory containing your RELION jobs. Only micrograph STAR files are listed.');
+  } catch(e) {
+    if(request!==choicesRequest)return;
+    jobs.replaceChildren(new Option('No jobs available',''));
+    if(dir!=='.')folders.add(new Option('↑ '+state.relion,'.'));
+    put('relion-hint',e.message);
+  }
+}
+$('relion-directory').onchange=e=>loadChoices(e.target.value);
+$('relion-jobs').onchange=relionName;
+$('bridge').onchange=()=>{
+  clearProbe();
+  clearOutputs($('setup'));
+  if($('sample-name').value===suggestedName)$('sample-name').value='';
+  if(!relionSetup())sourceInput();
+  setupLimits();loadChoices();render();
+};
+
+function setupLimits() {
+  const filament=filamentSetup(),rel=relionSetup();
+  $('project-field').hidden=$('project').disabled=rel;
+  $('job').closest('label').hidden=$('job').disabled=rel;
+  for (const id of ['relion-directory','relion-jobs']) {
+    $(id).closest('label').hidden=$(id).disabled=!rel;
+  }
+  $('optional').hidden=$('offset').disabled=rel;
+  $('relion-offset').closest('label').hidden=$('relion-offset').disabled=!rel;
+  $('spacing-label').hidden=$('spacing-A').disabled=$('filament-hint').hidden=!filament;
+  put('size-label',filament?'Filament width (Å)':'Particle diameter (Å)');
+  $('diameter-A').placeholder=filament?'e.g. 90':'e.g. 250';
+  $('sample-name').placeholder=filament?'e.g. filament_test':'e.g. my_sample';
+  set($('optional').querySelector('summary'),filament?'Advanced · image source and starting image':'Advanced · image sources, masks and reference picks');
+  for (const id of ['train-count','masks','references']) {
+    $(id).closest('label').hidden=filament;
+    $(id).disabled=filament || (rel && id!=='train-count');
+  }
+  $('denoised').closest('label').classList.toggle('third',!filament);
+  if (filament && !customSpacing) {
+    const width=$('diameter-A').valueAsNumber;
+    $('spacing-A').value=width>0 ? width/2 : '';
+  }
+  const large=state?.max_sample_images>32;
+  $('large-label').hidden=!large;
+  if (large) put('sample-limit',count(state.max_sample_images));
+  const limit=large && $('allow-large').checked ? state.max_sample_images : 32;
+  const fields=$('field-count');
+  fields.max=limit;
+  $('large-note').hidden=!large || (!$('allow-large').checked && !(fields.valueAsNumber>32));
+  fields.setCustomValidity(large && limit===32 && fields.valueAsNumber>32 ?
+    'Select “Allow more than 32 images” for samples up to '+state.max_sample_images+'.' : '');
+  $('train-count').max=Math.min(limit,Math.max(1,fields.valueAsNumber || 1));
+  const noRefs=rel || filament || !$('references').value.trim();
+  const pre=$('pretrain'),align=$('pretrain-centres');
+  pre.closest('label').hidden=pre.disabled=noRefs||!state?.can_pretrain;
+  if (pre.disabled) pre.checked=false;
+  align.closest('label').hidden=align.disabled=!pre.checked;
+  if (!pre.checked) align.value='stored';
+  $('reference-hint').hidden=noRefs;
+  put('reference-hint',pre.checked?
+    'Train in the background on all other matching micrographs. Your sample images stay separate for fine-tuning and testing. No picks need manual review first.':
+    'After loading, use Import training picks… to review and recenter picks before teaching.');
+  const match=$('match-training');
+  match.closest('label').hidden=match.disabled=noRefs||pre.checked;
+  if (match.disabled) match.checked=false;
+  $('denoised').disabled=rel;
+  $('auto-denoised').disabled=Boolean($('denoised').value.trim());
+  $('auto-masks-label').hidden=!state?.auto_masks || filament || rel;
+  $('auto-masks').disabled=filament || Boolean($('masks').value.trim());
+}
+// A CryoSPARC job can have multiple compatible groups, even for the same slot.
+// Keep the bare job editable and resolve the chosen group only when building the request.
+const outputLabels={job:'Micrograph',denoised:'Denoised',masks:'Junk mask',references:'Reference pick'};
+function clearOutputs(root){
+  root.querySelectorAll('.output-choice').forEach(label=>label.remove());
+}
+function clearOutput(id){
+  $(id+'-output')?.closest('label').remove();
+}
+function endpoint(id){
+  return $(id+'-output')?.value || $(id).value;
+}
+function copiedSlot(input){
+  // The copy button alongside a CryoSPARC result supplies JOB.GROUP.SLOT.
+  const slots={job:'micrograph_blob',denoised:'micrograph_blob_denoised',
+               masks:'annotation_blob',references:'location'};
+  const path=input.value.trim().match(/^([Jj]\d+)\.([\w.-]+)\.(\w+)$/);
+  if (path && path[3]===slots[input.name]) input.value=path[1].toUpperCase()+':'+path[2];
+}
+function outputChoice(result,values){
+  if (result.output_choice) return result.output_choice;
+  // A page can be upgraded while a previous picker process is still training.
+  // Older probes report group names only. Never infer a choice from a different job.
+  const old=result.error?.match(/^Select an output containing (.+)\. Compatible outputs are (.+)$/);
+  if (!old) return;
+  const field=({'micrograph_blob':'job','micrograph_blob, micrograph_blob_denoised':'denoised',
+                'micrograph_blob, annotation_blob':'masks','location':'references'})[old[1]];
+  const job=values[field]?.toUpperCase(), names=old[2].split(', ');
+  if (/^J\d+$/.test(job) && names.length>1 &&
+      names.every(name=>name.startsWith(job+':') && /^J\d+:[\w.-]+$/.test(name))) {
+    return {field,job,choices:names.map(endpoint=>({endpoint}))};
+  }
+}
+function chooseOutput({field,job,choices},run=false,preview=false){
+  const id=(run?'run-':'')+field, input=$(id);
+  clearOutput(id);
+  const label=document.createElement('label'), menu=document.createElement('select');
+  label.className='full output-choice';
+  label.textContent=outputLabels[field]+' output · '+job;
+  menu.id=id+'-output';
+  menu.required=true;
+  menu.add(new Option('Choose an output…',''));
+  menu.options[0].disabled=true;
+  for (const {endpoint,count:n} of choices) {
+    const group=endpoint.split(':')[1].replaceAll('_',' ');
+    const unit=field==='references'?'pick':'micrograph';
+    const title=group[0].toUpperCase()+group.slice(1);
+    menu.add(new Option(title+(n==null?'':' · '+count(n)+' '+unit+(n===1?'':'s')),endpoint));
+  }
+  menu.onchange=()=>{
+    if(run) { clearRunProbe(); checkRunSource(); }
+    else { clearProbe(); if (preview) requestGallery(); else checkSource(); }
+  };
+  label.append(menu);
+  input.closest('.inputs').append(label);
+  const details=input.closest('details');
+  if(details) details.open=true;
+  menu.focus();
+}
+function needsCheck(values){
+  return state.probe && Object.keys(outputLabels).some(key=>values[key] && !values[key].includes(':'));
+}
+function useCheckedOutputs(values,checked){
+  if (checked) for (const key of Object.keys(outputLabels)) {
+    if (values[key] && checked[key]) values[key]=checked[key];
+  }
+}
+function setupValues(){
+  const values=Object.fromEntries(new FormData($('setup')));
+  if (relionSetup()) {
+    const fields=$('field-count').valueAsNumber;
+    return {bridge:'relion',name:values.name,project:$('relion-directory').value,job:$('relion-jobs').value,
+      mode:filamentSetup()?'filament':'particle',fields,training:filamentSetup()?1:Number(values.training),
+      diameter_A:Number(values.diameter_A),offset:$('relion-offset').valueAsNumber,large_sample:fields>32 && $('allow-large').checked,
+      ...(filamentSetup()?{spacing_A:$('spacing-A').valueAsNumber}:{})};
+  }
+  for (const id of Object.keys(outputLabels)) if(values[id]) values[id]=endpoint(id);
+  for (const key of ['diameter_A','fields','offset']) values[key]=Number(values[key]);
+  for (const key of ['references','masks','denoised']) if (!values[key]) delete values[key];
+  if (filamentSetup()) {
+    values.training=1;
+    values.spacing_A=$('spacing-A').valueAsNumber;
+  } else {
+    delete values.mode;
+    values.training=Number(values.training);
+    if (state.auto_masks) values.auto_masks=!values.masks && $('auto-masks').checked;
+    if (values.references && $('match-training').checked) values.match_training=true;
+    if (values.references && $('pretrain').checked) {
+      values.pretrain=true;
+      values.alignment=$('pretrain-centres').value;
+    }
+  }
+  if (values.fields>32 && $('allow-large').checked) values.large_sample=true;
+  if (state.probe) values.auto_denoised=!values.denoised && $('auto-denoised').checked;
+  return values;
+}
+// A gallery is a server-resolved list of slots, separate from the full job.
+// Keep exposure UIDs as strings. Training/test membership belongs to the slot.
+const galleryDialog=$('micrographs'), grid=$('micrograph-grid');
+let gallery=null;
+function selectedImages(){
+  const slots=[], shuffle=[];
+  let training=0;
+  if (gallery) gallery.cards.forEach((card,i)=>{
+    if (!card.include.checked) return;
+    slots.push(i);
+    if (i<gallery.training) training++;
+    if (!card.pinned) shuffle.push(i);
+  });
+  return {slots,training,shuffle};
+}
+function galleryControls(locked){
+  const pre=$('pretrain').checked;
+  const enabled=state.gallery && state.probe && !pre;
+  $('preview-images').hidden=!enabled;
+  $('preview-images').disabled=locked || !!probeRequest || !enabled;
+  put('preview-images',gallery?'Review images':probeRequest?.preview?'Checking…':'Preview images');
+  put('check-note',pre ? 'Check how many curated picks are available outside the reserved sample.' :
+    enabled ? 'Check source reads metadata only. Preview images lets you choose which micrographs to load.' :
+    'Read-only metadata check. Image files are read when you load the sample.');
+  $('selection-summary').hidden=!gallery;
+  if (!gallery) {
+    put('prepare',pre ? (checkedSample?.plan_id?'Pretrain & open':'Check pretraining set') : 'Load sample');
+    return;
+  }
+  const {slots,training,shuffle}=selectedImages();
+  const busy=locked || !!probeRequest || !enabled;
+  const valid=training>0;
+  const full=gallery.count<=gallery.offset+gallery.cards.length;
+  const summary=valid ? slots.length+' selected · '+training+' training · '+(slots.length-training)+' test' :
+    'Include at least one training image.';
+  put('selected-count',summary);
+  put('gallery-selection',summary);
+  $('gallery-selection').dataset.invalid=String(!valid);
+  for(const key of ['prepare','gallery-load']) {
+    $(key).disabled=busy || !valid;
+    put(key,slots.length ? 'Load '+slots.length+(slots.length===1?' image':' images') : 'Load sample');
+  }
+  $('check-source').disabled=true;
+  $('reset-gallery').disabled=busy;
+  $('shuffle').disabled=busy || !shuffle.length || full;
+  const notice=probeRequest ? 'Choosing replacements…' :
+    !enabled ? 'This picker has changed. Reload before selecting images.' :
+    stale ? 'Reconnecting to picker…' : state.busy ? 'Wait for the current task to finish.' :
+    full ? 'All available images are shown. Uncheck images to leave them out.' :
+    !shuffle.length ? 'Unpin or include an image to shuffle.' : gallery.notice;
+  show($('gallery-status'),notice);
+  for (const c of gallery.cards) {
+    c.include.disabled=busy;
+    c.pin.disabled=busy || !c.include.checked;
+    c.replace.disabled=busy || c.pinned || full;
+    c.replace.title=full?'No other images available':c.pinned?'Unpin to replace':'Replace with another random micrograph';
+    set(c.replace.querySelector('span'),gallery.pending.has(c.i)?'Choosing…':'Replace');
+    c.el.dataset.included=String(c.include.checked);
+    c.el.dataset.pinned=String(c.pinned);
+    c.pin.setAttribute('aria-pressed',String(c.pinned));
+    set(c.pin.querySelector('span'),c.pinned?'Pinned':'Pin');
+  }
+}
+function resetGallery(){
+  gallery=null;
+  if ($('gallery-zoom').open) $('gallery-zoom').close();
+  if (galleryDialog.open) galleryDialog.close();
+  grid.replaceChildren();
+}
+function imageCard(i,training) {
+  const el=$('micrograph-card').content.firstElementChild.cloneNode(true);
+  const find=q=>el.querySelector(q);
+  const c={i,el,include:find('input'),pin:find('.pin-image'),replace:find('.replace-image'),pinned:false};
+  el.dataset.slot=i;
+  const role=i<training?'Training':'Test';
+  flag(find('.badge'),role,i<training?'active':'');
+  c.include.onchange=()=>{
+    if (!c.include.checked) c.pinned=false;
+    render();
+  };
+  c.pin.onclick=()=>{c.pinned=!c.pinned; render();};
+  c.replace.onclick=()=>requestGallery([i]);
+  const image=find('img'), button=find('.micrograph-image');
+  image.onload=()=>{image.dataset.loaded='';};
+  image.onerror=()=>{
+    image.dataset.failed='';
+    set(find('.micrograph-image span'),'Preview unavailable · Retry');
+    button.title='Retry preview';
+  };
+  button.onclick=()=>{
+    if (image.hasAttribute('data-failed')) {
+      delete image.dataset.failed;
+      set(find('.micrograph-image span'),'Loading…');
+      image.src=c.row.image;
+      return;
+    }
+    if (!image.hasAttribute('data-loaded')) return;
+    put('zoom-index',['Source index '+c.row.source_index,role,find('.micrograph-df').textContent,c.row.filename].filter(Boolean).join(' · '));
+    $('gallery-zoom').querySelector('img').src=image.src;
+    $('gallery-zoom').showModal();
+  };
+  c.update=row=>{
+    if (c.row?.uid===row.uid && c.row.image===row.image) return;
+    c.row=row;
+    el.dataset.index=row.source_index;
+    const label='Index '+row.source_index;
+    set(find('.check span'),label);
+    c.include.setAttribute('aria-label','Include source index '+row.source_index+' for '+role.toLowerCase());
+    c.pin.setAttribute('aria-label','Pin '+label);
+    c.replace.setAttribute('aria-label','Replace '+label);
+    c.include.checked=true;
+    show(find('small'),Number.isInteger(row.picks) && count(row.picks)+(row.picks===1?' pick':' picks'));
+    const df=find('.micrograph-df'),a=row.df1_A,b=row.df2_A;
+    const known=Number.isFinite(a)&&Number.isFinite(b)&&(a!==0||b!==0);
+    show(df,known?((a+b)/20000).toFixed(2)+' µm':'');
+    df.title=known?'Mean defocus · DF1 '+a.toFixed(1)+' Å · DF2 '+b.toFixed(1)+' Å':'';
+    button.title=['Enlarge',label,row.filename,'UID '+row.uid].filter(Boolean).join(' · ');
+    button.setAttribute('aria-label','Enlarge '+label);
+    delete image.dataset.loaded;
+    delete image.dataset.failed;
+    set(find('.micrograph-image span'),'Loading…');
+    image.src=row.image;
+  };
+  return c;
+}
+function showGallery(data,offset){
+  const g=data.gallery;
+  if (!g?.token || !Array.isArray(g.rows) || !g.rows.length ||
+      (gallery && (g.rows.length!==gallery.cards.length || data.training!==gallery.training))) {
+    throw new Error('The preview changed. Reset the selection and preview again.');
+  }
+  if (!gallery) {
+    gallery={cards:g.rows.map((_,i)=>imageCard(i,data.training)), training:data.training,
+             count:data.count,offset,pending:new Set()};
+    grid.replaceChildren(...gallery.cards.map(c=>c.el));
+  }
+  gallery.token=g.token;
+  gallery.notice=g.notice || '';
+  g.rows.forEach((row,i)=>gallery.cards[i].update(row));
+  const pixel=data.native_psize_A*data.bin;
+  put('gallery-source',[projectName(data)+' / '+data.job,data.denoised?'Denoised':'Raw',data.bin+'× bin',
+    Number.isFinite(pixel) && Number(pixel.toPrecision(5))+' Å/px'].filter(Boolean).join(' · '));
+  if (!galleryDialog.open) {
+    galleryDialog.showModal();
+    grid.scrollTop=0;
+  }
+}
+async function requestGallery(replace=null) {
+  if (probeRequest || sending || !state.gallery) return;
+  if (gallery && !replace) return galleryDialog.showModal();
+  const form=$('setup');
+  if (!replace) for (const input of form.querySelectorAll('input,select')) {
+    if (input!==$('sample-name') && !input.reportValidity()) return;
+  }
+  const {name,...settings}=setupValues();
+  useCheckedOutputs(settings,checkedSample);
+  const payload=replace ? {token:gallery.token,replace} : settings;
+  const controller=probeRequest=new AbortController();
+  controller.preview=true;
+  if (replace) gallery.pending=new Set(replace);
+  errorAt(form,'');
+  errorAt(galleryDialog,'');
+  render();
+  try {
+    const res=await fetch('/api/hub',{method:'POST',signal:controller.signal,
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'gallery',...payload})});
+    const data=await res.json();
+    if (probeRequest!==controller) return;
+    const choice=outputChoice(data,settings);
+    if (choice && !replace) return chooseOutput(choice,false,true);
+    if (!res.ok || data.error) throw new Error(data.error || 'Could not preview the selected source.');
+    showGallery(data,settings.offset);
+    checkedSample=data;
+    // Metadata counts in a source probe concern the first sample only.
+    $('source-preview').hidden=true;
+  } catch (e) {
+    if (probeRequest===controller) errorAt(galleryDialog.open ? galleryDialog : form,e.message);
+  } finally {
+    if (probeRequest===controller) {
+      probeRequest=null;
+      if (gallery) gallery.pending.clear();
+      render();
+    }
+  }
+}
+$('preview-images').onclick=()=>requestGallery();
+$('shuffle').onclick=()=>requestGallery(selectedImages().shuffle);
+$('reset-gallery').onclick=()=>{clearProbe();errorAt($('setup'),'');render();};
+$('gallery-load').onclick=()=>prepareSample(galleryDialog);
+galleryDialog.addEventListener('close',()=>{
+  if (gallery && probeRequest) {
+    probeRequest.abort();
+    probeRequest=null;
+    gallery.pending.clear();
+    render();
+  }
+});
+
+function clearProbe(){
+  resetGallery();
+  probeRequest?.abort();
+  probeRequest=null;
+  checkedSample=null;
+  $('source-preview').hidden=true;
+  put('check-source','Check source');
+  if (state){
+    const locked=sending||stale||!!state.busy||!(state.connected||state.relion);
+    $('prepare').disabled=locked;
+    $('check-source').disabled=locked||!state.probe;
+    galleryControls(locked);
+  }
+}
+function sourceInput(job=$('job')){
+  // Parse the project and job identifiers only. Never fetch a pasted URL.
+  const project=$('project'), reference=job===$('references');
+  const raw=job.value.trim();
+  job.setCustomValidity('');
+  if (reference) delete job.dataset.project;
+  if (/^https?:\/\//i.test(raw)){
+    try {
+      if (state.web_url && new URL(raw).host!==new URL(state.web_url).host) {
+        const warning='This link points to a different CryoSPARC server. Check the connected host before entering the project and job IDs.';
+        job.setCustomValidity(warning);
+        errorAt($('setup'),warning);
+        return;
+      }
+    } catch {
+      job.setCustomValidity('Enter a valid CryoSPARC job link or a job ID.');
+      return;
+    }
+    const match=raw.match(/#job\((P\d+)-(J\d+)\)/i) ||
+      raw.match(/\b(P\d+)(?:-W\d+)?-(J\d+)\b/i) ||
+      raw.match(/\b(P\d+)\/(?:workspaces\/W\d+\/)?(?:jobs\/)?(J\d+)\b/i);
+    if (match) {
+      if (reference) job.dataset.project=match[1].toUpperCase();
+      if (!reference || !project.value) project.value=match[1].toUpperCase();
+      job.value=match[2].toUpperCase();
+    }
+  }
+  const refs=$('references');
+  if (refs.dataset.project) {
+    const warning=refs.dataset.project===project.value.toUpperCase() ? '' :
+      'These picks are from '+refs.dataset.project+'. Choose reference picks from the same project as the micrographs.';
+    refs.setCustomValidity(warning);
+    if (warning) errorAt($('setup'),warning);
+  }
+  if (reference) return;
+  const name=$('sample-name');
+  if ((!name.value || name.value===suggestedName) && /^P\d+$/i.test(project.value) && /^J\d+(:[\w.-]+)?$/i.test(job.value)){
+    suggestName((project.value+'_'+job.value.split(':')[0]).toUpperCase());
+  }
+}
+function suggestName(label){
+  const name=$('sample-name');
+  if (!name.value || name.value===suggestedName) {
+    const base=label.replace(/[^A-Za-z0-9_-]+/g,'_').slice(0,42);
+    let i=2,value=base;
+    while (state.samples.includes(value)) value=base+'_'+i++;
+    name.value=suggestedName=value;
+  }
+}
+$('setup').addEventListener('input',e=>{
+  if (e.target.id==='sample-name') return;
+  if(e.target===projectBox && /^p[0-9]+$/i.test(projectBox.value)) projectBox.value=projectBox.value.toUpperCase();
+  clearProbe();
+  errorAt($('setup'),'');
+  if (e.target===$('project') || e.target===$('job') || e.target.name==='mode') clearOutputs($('setup'));
+  if (Object.hasOwn(outputLabels,e.target.id)) {
+    clearOutput(e.target.id);
+    copiedSlot(e.target);
+  }
+  if (e.target===$('spacing-A')) customSpacing=true;
+  if (e.target===$('job') || e.target===$('project')) sourceInput();
+  if (e.target===$('references')) sourceInput(e.target);
+  setupLimits();
+  galleryControls(sending||stale||!!state.busy||!(state.connected||state.relion));
+});
+$('spacing-A').onblur=()=>{
+  if (!$('spacing-A').value) {customSpacing=false;setupLimits();}
+};
+$('setup').addEventListener('invalid',e=>{
+  if (e.target.closest('details')) $('optional').open=true;
+},true);
+$('setup-dialog').addEventListener('close',()=>{clearProbe();render();});
+function showProbe(p) {
+  const [height,width]=p.native_shape||[], pixel=p.native_psize_A;
+  const filament=p.mode==='filament';
+  put('source-kind',[projectName(p),p.job].join(' / '));
+  link($('source-link'),p.job_url,'Open source');
+  put('source-count',count(p.count));
+  put('source-shape',count(width)+' × '+count(height));
+  put('source-pixel',Number.isFinite(pixel)?Number(pixel.toPrecision(6))+' Å/px':'Unknown');
+  put('source-grid',Number.isFinite(pixel*p.bin)?Number((pixel*p.bin).toPrecision(6))+' Å/px · '+p.bin+'× bin':'Unknown');
+  put('source-outputs',[p.denoised ? 'Denoised · '+p.denoised : 'Original micrographs',
+    filament ? 'Segment spacing '+p.spacing_A+' Å' : p.bridge==='relion' ? '' : p.masks ? 'Junk masks · '+p.masks : 'No junk masks'].filter(Boolean).join(' · '));
+  put('source-split',p.fields+' sample images · '+p.training+' for training · '+(p.fields-p.training)+' held out');
+  show($('source-masks'),Number.isInteger(p.mask_annotated) &&
+    'Junk annotations on '+p.mask_annotated+' of '+p.training+' training images. '+
+    (p.mask_default?'Using named carbon/gold and ice classes. ':'')+
+    'Usable interiors are checked at load time.');
+  const pre=p.pretrain;
+  show($('pretrain-plan'),pre && pre.references+' · Pretrain on '+count(pre.positives)+' picks across '+
+    count(pre.fields)+' micrographs. '+count(pre.excluded)+' picks excluded on sample images, '+
+    count(pre.outside)+' unmatched, '+count(pre.off_grid)+' outside the image.');
+  show($('source-references'),!pre && p.references && p.references+' · '+count(p.training_picks)+' reference '+
+    (p.training_picks===1?'pick':'picks')+' on '+p.training_with_picks+' of '+p.training+
+    ' training '+(p.training===1?'image':'images')+(p.match_training?' · First matching images in source order':''));
+  put('source-inspect',p.bridge==='relion'?'Production runs export RELION coordinate STAR files.':(p.can_inspect?'Eligible for Inspect Particle Picks':'Inspect Particle Picks unavailable for this output')+
+    (p.workspace?' · Source workspace '+p.workspace:''));
+  const warnings=[...(p.warnings||[]),...(p.mask_warnings||[])];
+  $('source-warnings').replaceChildren(...warnings.map(message=>{
+    const li=document.createElement('li');set(li,message);return li;
+  }));
+  $('source-warnings').hidden=!warnings.length;
+  $('source-preview').hidden=false;
+}
+async function checkSource(){
+  if (!state.probe || probeRequest || sending) return;
+  const form=$('setup');
+  for (const input of form.querySelectorAll('input,select')) if (input!==$('sample-name') && !input.reportValidity()) return;
+  const {name,...settings}=setupValues();
+  const controller=new AbortController();
+  probeRequest=controller;
+  checkedSample=null;
+  $('source-preview').hidden=true;
+  errorAt(form,'');
+  put('check-source','Checking…');
+  render();
+  try{
+    const res=await fetch('/api/hub',{method:'POST',signal:controller.signal,
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'probe',...settings})});
+    const data=await res.json();
+    if (controller!==probeRequest) return;
+    const choice=outputChoice(data,settings);
+    if (choice) return chooseOutput(choice);
+    if (!res.ok || data.error) throw new Error(data.error || 'Check the project, job and output group.');
+    showProbe(data);
+    checkedSample=data;
+    return true;
+  }catch(e){
+    if (controller===probeRequest) {
+      // Keep the source identifiable on older running servers as well.
+      const short=e.message.match(/^Only (\d+) images available\./);
+      const message=short ? settings.project+'/'+settings.job+' has '+short[1]+
+        (short[1]==='1'?' image':' images')+' available for '+settings.training+
+        ' training images. Check the job, output and starting offset.' : e.message;
+      errorAt(form,'Source check failed. '+message);
+    }
+  }finally{
+    if (controller===probeRequest) {
+      probeRequest=null;
+      put('check-source','Check source');
+      render();
+    }
+  }
+}
+$('check-source').onclick=checkSource;
+$('cancel-pretrain').onclick=()=>{
+  if (state.pretraining && confirm('Stop pretraining and discard this unfinished model?'))
+    sync({action:'cancel_pretrain',id:state.pretraining.id});
+};
+$('new-sample').onclick = () => {
+  setupLimits();
+  errorAt($('setup'),'');
+  $('setup-dialog').showModal();
+  render();
+  loadChoices();
+};
+async function prepareSample(root){
+  if (probeRequest || sending) return;
+  if ($('pretrain').checked && !checkedSample?.plan_id) {
+    if (await checkSource()) $('source-preview').scrollIntoView({block:'nearest'});
+    return;
+  }
+  if (!checkedSample && needsCheck(setupValues()) && !await checkSource()) return;
+  const form=$('setup');
+  if (!form.checkValidity() || state.samples.includes($('sample-name').value)) {
+    if (galleryDialog.open) galleryDialog.close();
+    if (form.reportValidity()) {
+      errorAt(form,'Choose a new name or open the existing sample.');
+      $('sample-name').focus();
+    }
+    return;
+  }
+  const values=setupValues();
+  useCheckedOutputs(values,checkedSample);
+  if (values.pretrain) values.plan_id=checkedSample.plan_id;
+  if (gallery) {
+    const {slots,training}=selectedImages();
+    if (!training || !state.gallery) return;
+    values.gallery={token:gallery.token,slots};
+    values.fields=slots.length;
+    values.training=training;
+    if (values.fields<=32) delete values.large_sample;
+  }
+  sync({action:'prepare',...values},root);
+}
+$('setup').onsubmit = e => {
+  e.preventDefault();
+  prepareSample(e.target);
+};
+
+function confirmJob(payload,title,details,action) {
+  staged = payload;
+  put('commit-title',title);
+  put('commit-summary',details);
+  put('confirm',action);
+  errorAt($('commit-dialog'),'');
+  render();
+  $('commit-dialog').showModal();
+}
+$('confirm').onclick = () => {
+  if (!validSnapshot(staged.encoder)) return errorAt($('commit-dialog'),'The sample or model changed. Close this window and review the latest model.');
+  if (!state.connected && staged.action!=='publish_relion') return;
+  sync({...staged,confirm:true},$('commit-dialog'));
+};
+
+function inspect(r) {
+  if (!r?.can_inspect || r.status!=='completed' || r.inspect_job || r.inspect_url) return;
+  snapshot = state.sample;
+  const dest = [snapshot.project,r.workspace].filter(Boolean).join(' / ');
+  const type=r.encoder==='filament'?'segments':'picks';
+  confirmJob({action:'inspect',name:r.name,sample:snapshot.name},'Inspect '+type+' from '+r.name+'?',
+    dest+'\nCreate a new Inspect Particle Picks job in the same CryoSPARC workspace using '+
+    count(r.picks)+' '+(r.species_name?r.species_name+' ':'')+type+' from '+(r.cs_job || r.published || r.name)+'.'+
+    (r.encoder==='filament'?'\n'+filamentScores(r):r.score_gap_power?'\n'+powerGapMapping:''),'Create Inspect Particle Picks job');
+}
+
+function manage(r) {
+  if (!r) return;
+  const pause = running(r);
+  const payload = {action:pause ? 'pause' : 'resume',name:r.name};
+  payload.sample = state.sample.name;
+  if (!linked(r)) return sync(payload);
+  snapshot = state.sample;
+  const dest = [snapshot.project,r.workspace,r.cs_job].filter(Boolean).join(' / ');
+  if (pause) {
+    confirmJob(payload,'Pause '+r.name+'?',dest+'\nPausing ends the current external job as incomplete. '
+      +'Saved progress stays local. Resuming will create a new CryoSPARC job.',
+      'Pause and end external job');
+  } else {
+    confirmJob(payload,'Resume '+r.name+'?',snapshot.project+' / '+r.workspace+
+      '\nThis creates a new CryoSPARC external job and continues from the saved progress, including the '+(r.encoder==='filament'?'segments':'picks')+' already collected.'+
+      (r.encoder==='filament'?'\n'+filamentScores(r):isTeach(r.encoder)?'\nFrozen '+teachName(r.encoder)+' · '+inputName(r.input)+' · '+modelSummary(r)+' · Cutoff '+score(r.threshold):'')+
+      (r.score_gap_power?'\n'+powerGapMapping:''),
+      'Create job and resume');
+  }
+}
+
+const usePowerGap=()=>!$('run-power').disabled&&$('run-power').value==='score_gap';
+const prefilterGap=()=>!$('run-exclusive').disabled&&$('run-exclusive').checked;
+function runModelSummary(u) {
+  if (!u.species?.length) return modelSummary(u);
+  const row=u.species[Number($('run-species').value)];
+  const gap=prefilterGap()?$('run-min-score-gap').valueAsNumber:null;
+  return modelSummary({...u,species:null,species_name:row.name,diameter:row.diameter_A,min_score_gap:gap});
+}
+function launchOptions() {
+  const remote = $('monitor').checked, filament=launchMode==='filament';
+  $('monitor-workspace').hidden = !remote;
+  $('run-workspace').required = remote;
+  $('run-workspace').disabled = !remote;
+  const rel=snapshot.bridge==='relion';
+  const same=(rel ? $('relion-run') : $('run-job')).value===snapshot.job;
+  $('run-limit').placeholder=same && snapshot.count ? 'All '+count(snapshot.count)+' source images' : 'All micrographs';
+  const workspace=$('run-workspace').value.trim();
+  put('launch',remote ? 'Review CryoSPARC run' : 'Start private run');
+  const output=filament?'segments':'picks';
+  put('monitor-text','Monitor in CryoSPARC and save '+output+' there');
+  put('launch-hint',remote ? 'Create an external job in '+[snapshot.project,workspace].filter(Boolean).join(' / ')+
+    ' to report progress and save '+output+'.'+(same && snapshot.can_inspect===false ? ' This source lacks metadata for Inspect Particle Picks.' : '') :
+    state.connected ? 'Keep '+output+' private. You can download them or publish to CryoSPARC when the run finishes.' :
+      'Process the local export and download the results when complete.');
+  const axes=axisPair();
+  const combined=!filament && $('run-ranking').checked;
+  if (!filament) {
+    const u=snapshot.yolo;
+    put('launch-summary',runModelSummary(u));
+    put('launch-info',labelSummary(u,combined?u.ranking:'')+(u.preview_only?' ':'. ')+
+      'This run uses the previewed model. Later edits leave it unchanged.');
+  }
+  if(rel) {
+    const write=$('relion-write').checked;
+    put('launch',write ? 'Run & create RELION job' : 'Run & export STAR');
+    const project=projectName(snapshot);
+    put('launch-hint',write ? 'Adds a linked job in '+project+' for ManualPick and Extract. The source micrographs stay unchanged.' :
+      [snapshot.relion_warning, 'Download the STAR files from the completed run.'].filter(Boolean).join(' '));
+    show($('launch-mapping'),filament ? 'Saves ordered helical segments with tube IDs, angle priors, distance along each tube in Å and trace confidence as FOM.' : '');
+    return;
+  }
+  show($('launch-mapping'),usePowerGap() ? powerGapMapping : !state.connected && combined ?
+    'Downloads include combined scores and original YOLO scores. The export cutoff uses YOLO confidence.' :
+    state.connected && (filament ?
+    'All segments of a trace share both values in Inspect.\n'+
+      'NCC = '+traceAxes[axes.filament_ncc].label+'. '+traceAxes[axes.filament_ncc].tip+'\n'+
+      'Local Power = '+traceAxes[axes.filament_power].label+'. '+traceAxes[axes.filament_power].tip :
+    nccMapping(launchMode,combined)+' · '+densityMapping+(snapshot.yolo.species?.length?' within this species':'')+
+      '. The export cutoff is independent of the preview. Keep low scores to adjust NCC in Inspect Particle Picks.'));
+}
+
+function openTeachLink() {
+  openIncoming=false;
+  history.replaceState(null,'',location.pathname);
+  const mode=incoming.get('run'),s=state.sample,u=s?.[mode];
+  const raw=incoming.get('threshold'),t=raw===null?undefined:Number(raw);
+  const species=incoming.get('species'),previews=incoming.get('preview_cutoffs')?.split(',').map(Number);
+  const gapText=incoming.get('min_score_gap'),gap=gapText===null?null:Number(gapText);
+  const join={enabled:incoming.has('max_gap') || incoming.has('stiffness'),
+              max_gap:Number(incoming.get('max_gap')),stiffness:Number(incoming.get('stiffness'))};
+  if (mode!=='yolo' && mode!=='filament') {
+    errorAt(null,'This saved link is for a retired model. Open Train & preview to check YOLO predictions before starting a new run.');
+    return;
+  }
+  if (!u || s.name!==incoming.get('sample') || String(u.version)!==incoming.get('version') ||
+      u.input!==incoming.get('input') || u.model_id!==incoming.get('model_id') ||
+      (mode==='yolo' && (!s.yolo_available || incoming.has('pu_count') || incoming.has('highpass'))) ||
+      (species!==null && (!/^\d+$/.test(species) || !u.species_counts?.[Number(species)])) ||
+      (gap!==null && (!u.species?.length || !gapText.trim() || !(gap>=0 && gap<=1) || Math.round(gap*100)/100!==gap)) ||
+      (previews && (previews.length!==u.species?.length || previews.some(v=>!(v>=.01 && v<=1)))) ||
+      (mode==='filament' && (t===undefined || !filamentReady(u) || u.threshold!==t || !sameJoins(u.join,join) ||
+         minLength(u)!==Number(incoming.get('min_length_A')))) ||
+      (raw!==null && (!raw.trim() || !Number.isFinite(t) || t<0 || t>1))) {
+    errorAt(null,mode==='filament' ? 'The filament model or trace settings changed. Open Trace & train and choose Run filaments again.' :
+      'The selected YOLO preview is no longer current. Open Train & preview and check the suggestions before running.');
+    return;
+  }
+  if (previews || gap!==null) reviewedCutoffs={sample:s.name,model:modelKey(u),values:previews,gap};
+  launchDialog(mode,t,species===null?undefined:Number(species));
+}
+function runSource(){
+  const params={sample:snapshot.name,job:snapshot.bridge==='relion'?$('relion-run').value:endpoint('run-job')};
+  if (!$('run-species').disabled) params.species=Number($('run-species').value);
+  if (snapshot.bridge==='relion') params.create_relion=$('relion-write').checked;
+  if (!$('run-denoised-label').hidden) {
+    const linked=$('run-job').value===$('run-denoised').value && !$('run-denoised-output');
+    params.denoised=linked ? params.job : endpoint('run-denoised');
+  }
+  if ((state.connected || snapshot.bridge==='relion') && $('run-limit').value) params.limit=$('run-limit').valueAsNumber;
+  return params;
+}
+function clearRunProbe(){
+  runProbe?.abort();
+  runProbe=null;
+  checkedRun=null;
+  put('check-run-source','Check run source');
+  $('run-source-preview').hidden=true;
+  $('check-run-source').disabled=$('launch').disabled=stale || sending || !!state?.busy;
+}
+$('launch-dialog').addEventListener('close',clearRunProbe);
+async function checkRunSource(){
+  if ((!state.connected && snapshot?.bridge!=='relion') || runProbe || sending) return;
+  const form=$('launch-form');
+  if (!validSnapshot(launchMode)) return errorAt(form,'Reopen the run form to check the current model.');
+  for (const el of form.querySelectorAll('#run-job,#relion-run,#run-denoised,#run-limit,.output-choice select')) {
+    if (!el.reportValidity()) return;
+  }
+  const controller=new AbortController();
+  runProbe=controller;
+  checkedRun=null;
+  errorAt(form,'');
+  put('check-run-source','Checking…');
+  $('run-source-preview').hidden=true;
+  render();
+  try {
+    const body={action:'probe_run',...runSource(),encoder:launchMode,
+      input:$('run-denoised-label').hidden?'raw':'denoised'};
+    const res=await fetch('/api/hub',{method:'POST',signal:controller.signal,
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const p=await res.json();
+    if (controller!==runProbe) return;
+    if (!validSnapshot(launchMode)) throw new Error('The model changed. Reopen the run form.');
+    const choice=outputChoice(p,body);
+    if (choice) return chooseOutput(choice,true);
+    if (!res.ok || p.error) throw new Error(p.error || 'Check the source job and image sampling.');
+    const [h,w]=p.native_shape||[],pixel=p.native_psize_A;
+    const source=[projectName(p),p.job,p.denoised ? 'Denoised '+p.denoised : 'Original (raw)'].filter(Boolean).join(' · ');
+    const size=[count(p.count)+(p.count===1?' image':' images'),w && count(w)+' × '+count(h),
+      pixel && Number(pixel.toPrecision(6))+' Å/px',p.bin && p.bin+'× bin'].filter(Boolean).join(' · ');
+    show($('run-source-preview'),[source,size,snapshot.bridge==='relion'?'RELION coordinate STAR':p.can_inspect?'Eligible for Inspect Particle Picks':'Inspect Particle Picks unavailable',...(p.warnings||[])].join('\n'));
+    checkedRun=p;
+    return true;
+  } catch(e) {
+    if (runProbe===controller) errorAt(form,'Run source check failed. '+e.message);
+  } finally {
+    if (runProbe===controller) {
+      runProbe=null;
+      put('check-run-source','Check run source');
+      render();
+    }
+  }
+}
+$('check-run-source').onclick=checkRunSource;
+$('relion-run').onchange=()=>{clearRunProbe();launchOptions();};
+$('monitor').onchange = launchOptions;
+$('relion-write').onchange = ()=>{clearRunProbe();errorAt($('launch-form'),'');launchOptions();};
+$('run-workspace').oninput=launchOptions;
+for (const id of ['run-job','run-denoised','run-limit']) $(id).oninput=()=>{
+  if (id!=='run-limit') {
+    clearOutput(id);
+    copiedSlot($(id));
+  }
+  if (id==='run-job') {
+    const job=$('run-job').value.replace(/^j/,'J');
+    if (!$('run-denoised-label').hidden && $('run-denoised').value===previousJob) {
+      clearOutput('run-denoised');
+      $('run-denoised').value=job;
+    }
+    previousJob=job;
+  }
+  clearRunProbe();
+  errorAt($('launch-form'),'');
+  launchOptions();
+};
+$('new-yolo-run').onclick=()=>launchDialog('yolo');
+$('new-filament-run').onclick=()=>launchDialog('filament');
+$('run-ranking').onchange=launchOptions;
+function showRunGap(){
+  const power=usePowerGap();
+  $('run-exclusive-controls').hidden=$('run-exclusive').disabled=$('run-species').disabled||power;
+  show($('run-power-note'),power?
+    'Only the YOLO cutoff filters this export. Adjust exclusivity later in Inspect Particle Picks.':
+    $('run-power').disabled?'Label at least two species to use the score gap.':'');
+  const enabled=prefilterGap();
+  $('run-gap-setting').hidden=$('run-gap-note').hidden=$('run-min-score-gap').disabled=!enabled;
+  put('run-gap-value',score($('run-min-score-gap').valueAsNumber));
+}
+$('run-power').onchange=$('run-exclusive').onchange=$('run-min-score-gap').oninput=()=>{
+  showRunGap();
+  launchOptions();
+};
+function setupRunSpecies(u,selected,previews) {
+  const menu=$('run-species'),button=$('use-preview-cutoff'),cutoff=$('run-threshold');
+  menu.disabled=menu.closest('label').hidden=!u?.species?.length;
+  cutoff.min=menu.disabled?'0':'0.01';
+  menu.replaceChildren();
+  button.hidden=true;
+  if (menu.disabled) return;
+  u.species.forEach((row,i)=>{
+    const n=u.species_counts[i];
+    const option=new Option(row.name+' · '+row.diameter_A+' Å · '+(n?count(n)+' labelled':'No labels'),i);
+    option.disabled=!n;
+    menu.add(option);
+  });
+  menu.value=String(selected ?? u.species_counts.findIndex(n=>n>0));
+  // Never transfer a cutoff edited for another class, even within this dialog.
+  let current=menu.value;
+  const cutoffs=new Map();
+  const update=()=>{
+    button.hidden=!previews;
+    if (previews) put('use-preview-cutoff','Use preview cutoff '+score(previews[Number(menu.value)]));
+  };
+  button.onclick=()=>{cutoff.value=previews[Number(menu.value)].toFixed(2);};
+  menu.onchange=()=>{
+    cutoffs.set(current,cutoff.value);
+    current=menu.value;
+    cutoff.value=cutoffs.get(current) ?? snapshot.yolo_export_threshold.toFixed(2);
+    update();
+    clearRunProbe();
+    errorAt($('launch-form'),'');
+    launchOptions();
+  };
+  update();
+}
+function launchDialog(mode,threshold,species) {
+  snapshot = state.sample;
+  launchMode=mode;
+  const s=snapshot,u=mode==='yolo'?s.yolo:null,f=mode==='filament'?s.filament:null;
+  if (mode==='filament' ? !filamentReady(f) : !u || !s.yolo_available) return;
+  const input=(f||u).input;
+  const denoised=input==='denoised';
+  $('launch-form').reset();
+  clearOutputs($('launch-form'));
+  const rel=s.bridge==='relion';
+  $('filament-axes').hidden=$('filament-ncc').disabled=$('filament-power').disabled=!f||rel;
+  $('run-job').disabled=$('run-job').closest('label').hidden=rel;
+  const choicesMenu=$('relion-run');
+  choicesMenu.disabled=choicesMenu.closest('label').hidden=!rel;
+  if(rel) {
+    choicesMenu.replaceChildren(new Option(s.job,s.job));
+    choices('relion_jobs',s.project).then(({jobs})=>{
+      if(snapshot!==s)return;
+      for(const {job,label} of jobs)if(job!==s.job)choicesMenu.add(new Option(label,job));
+    }).catch(()=>{ /* The original job is still checked via probe_run. */ });
+  }
+  for (const id of ['filament-ncc','filament-power']) $(id).dataset.previous=$(id).value;
+  clearRunProbe();
+  errorAt($('launch-form'),'');
+  let i=1;
+  const prefix=f?'filaments-':'yolo-';
+  while (currentRun(prefix+i)) i++;
+  $('run-name').value=prefix+i;
+  $('run-job').value = previousJob = s.job;
+  $('run-denoised').value = denoised ? s.denoised || '' : '';
+  $('run-denoised-label').hidden = $('run-denoised').disabled = !denoised;
+  $('run-denoised').required = denoised;
+  $('run-job').readOnly = $('run-denoised').readOnly = !state.connected;
+  $('run-threshold').value=(f ? f.threshold : threshold ?? s.yolo_export_threshold).toFixed(2);
+  $('run-threshold').readOnly=!!f;
+  // Keep every channel's reviewed cutoff handy for subsequent exports of the same fit.
+  const preview=reviewedCutoffs?.sample===s.name && reviewedCutoffs.model===modelKey(u) ? reviewedCutoffs : null;
+  setupRunSpecies(u,species,preview?.values);
+  $('run-power-label').hidden=!state.connected||rel||!u?.species?.length;
+  $('run-power').disabled=$('run-power-label').hidden||u.species_counts.filter(n=>n>0).length<2;
+  $('run-power').value='density';
+  $('run-exclusive').checked=!!u?.species?.length&&preview?.gap!=null;
+  $('run-min-score-gap').value=preview?.gap??.05;
+  showRunGap();
+  const factors=u?.ranking||'';
+  $('run-ranking-label').hidden=!factors&&!u?.ranking_available;
+  $('run-ranking').disabled=!factors;
+  $('run-ranking').checked=false;
+  put('rank-factors',factors?[['J','junk'],['P','target views'],['C','rejections']]
+    .filter(([code])=>factors.includes(code)).map(([,label])=>label).join(' · '):
+    'To enable, select Combined score in Train & preview.');
+  put('run-cutoff-label',f?'Trace cutoff':'YOLO export cutoff');
+  $('run-check').hidden=!(state.connected || rel) || !state.probe;
+  put('run-source-note','Checks metadata only. Leave the limit blank to process the full job.'+(denoised ? ' Both jobs must contain matching micrographs.' : '')+' Sampling must match the preview.');
+  $('limit-label').hidden = !(state.connected || rel);
+  $('relion-write-option').hidden=$('relion-write').disabled=!rel || !!s.relion_warning;
+  $('relion-write').checked=rel && !s.relion_warning;
+  $('monitor-option').hidden = !state.connected || rel;
+  $('monitor').checked = state.connected && !rel;
+  $('run-workspace').value=s.workspace || '';
+  put('launch-title',f ? 'Run filaments' : u.species?.length ? 'Run joint YOLO' : 'Run YOLO');
+  put('launch-source',[s.name,rel?'RELION · '+projectName(s):s.project,'A matching run name resumes saved progress.'].join(' · '));
+  put('launch-model',f ? 'Freeze '+filamentName(f) : 'Freeze YOLO');
+  put('launch-input',inputName(input));
+  put('launch-summary',f ? filamentSummary(f) : modelSummary(u));
+  $('launch-summary').title=f?.model_id || u?.model_id || '';
+  if (f) put('launch-info','Width '+s.diameter_A+' Å · Spacing '+s.spacing_A+' Å. Adjust cutoff, joining and minimum length in Trace & train. Predictions only.');
+  launchOptions();
+  $('launch-dialog').showModal();
+}
+$('launch-form').onsubmit = async e => {
+  e.preventDefault();
+  if (runProbe) return;
+  if (!checkedRun && needsCheck(runSource()) && !await checkRunSource()) return;
+  if (!e.target.reportValidity()) return;
+  if (!validSnapshot(launchMode)) return errorAt(e.target,'The saved model changed. Reopen the run form to use the latest revision.');
+  const s=snapshot,u=launchMode==='yolo'?s.yolo:null,f=launchMode==='filament'?s.filament:null;
+  const payload = {action:'launch',...runSource(),version:(f||u).version,name:$('run-name').value,
+    threshold:f?.threshold ?? $('run-threshold').valueAsNumber};
+  useCheckedOutputs(payload,checkedRun);
+  Object.assign(payload,{encoder:launchMode,input:(f||u).input,model_id:(f||u).model_id});
+  if(u)payload.ranking=$('run-ranking').checked?'combined':'yolo';
+  if(usePowerGap())payload.score_gap_power=true;
+  else if(prefilterGap())payload.min_score_gap=$('run-min-score-gap').valueAsNumber;
+  if (f) {
+    const axes=s.bridge==='relion' ? {} : axisPair();
+    if (s.bridge!=='relion' && axes.filament_ncc===axes.filament_power) return errorAt(e.target,'Choose two different Inspect measures.');
+    Object.assign(payload,axes,{min_length_A:minLength(f)});
+    if (f.join) payload.join=f.join;
+  }
+  if (!$('monitor').checked) return sync(payload,e.target);
+  payload.workspace = $('run-workspace').value;
+  const detail = [s.project+' / '+payload.workspace,'Source '+payload.job,
+    payload.denoised ? 'Denoised '+payload.denoised : 'Original (raw)',payload.limit ? 'First '+count(payload.limit)+' images' : 'All micrographs','Cutoff '+payload.threshold].join(' · ');
+  const model=f ? filamentName(f)+' · '+filamentSummary(f)+' · Spacing '+s.spacing_A+' Å\n'+filamentScores(payload) :
+    'YOLO · '+runModelSummary(u)+'\n'+(payload.score_gap_power?powerGapMapping:nccMapping('yolo',payload.ranking==='combined'));
+  confirmJob(payload,'Start '+payload.name+' in CryoSPARC?',detail+'\n'+s.name+' · '+model+
+    '\nThis creates an external job to report progress and save '+(f?'filament segments':'picks')+'. A matching run resumes from saved progress.',
+    'Create external job and start');
+};
+
+function publish(r) {
+  snapshot = state.sample;
+  if (r?.bridge==='relion') {
+    const project=projectName(snapshot);
+    return confirmJob({action:'publish_relion',sample:snapshot.name,name:r.name},'Create a RELION job?',
+      project+' / '+r.job+'\nRegister '+count(r.picks)+' picks from '+r.name+' in a new External job. Existing coordinates stay unchanged.',
+      'Create RELION job');
+  }
+  target = r;
+  $('publish-form').reset();
+  $('workspace').value=snapshot.workspace || '';
+  errorAt($('publish-form'),'');
+  const filament=r?.encoder==='filament';
+  put('publish-title',filament ? 'Publish filament segments' : r ? 'Publish production picks' : 'Publish reviewed picks');
+  put('publish-source',[snapshot.name,snapshot.project,r ? r.name : 'Review · Revision '+snapshot.version,
+    filament && filamentName(r)+' · '+filamentSummary(r),
+    isTeach(r?.encoder) && 'Frozen '+teachName(r.encoder)+' · '+inputName(r.input)+' · '+modelSummary(r)+' · Cutoff '+score(r.threshold)].filter(Boolean).join(' · '));
+  put('publish-message',r ? 'Publish '+count(r.picks)+(filament?' segments':' picks')+' across '+count(r.done)+' micrographs from '+r.job+'.'+
+    (filament?' '+filamentScores(r)+'.':r.score_gap_power?' '+powerGapMapping:'') :
+    'Publish '+count(snapshot.reviewed)+' approved picks. This includes manual additions, moves and keeps. Unreviewed, overlap and junk marks are excluded.');
+  $('publish-dialog').showModal();
+}
+$('publish-reviewed').onclick = () => publish(null);
+$('publish-form').onsubmit = e => {
+  e.preventDefault();
+  if (!validSnapshot()) return errorAt(e.target,'The active sample changed. Reopen Publish to use the latest revision.');
+  const payload = target ? {action:'publish',name:target.name,sample:snapshot.name} : {action:'reviewed',version:snapshot.version};
+  payload.workspace = $('workspace').value;
+  confirmJob(payload,'Create an external job?',snapshot.project+' / '+payload.workspace+'\n'+
+    $('publish-source').textContent+'\n'+$('publish-message').textContent,'Create job and publish');
+};
+sync();
+})();
+</script>
+</body>
+</html>

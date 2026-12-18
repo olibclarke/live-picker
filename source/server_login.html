@@ -1,0 +1,140 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>Sign in · Live picker</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme:dark;
+  --bg:#08111e; --panel:#111f30; --surface:#192d43; --input:#0a1625;
+  --ink:#eef6ff; --muted:#afc3d8; --line:#324961; --control-line:#435c77;
+  --accent:#b9d9eb; --on-accent:#0b2746; --accent-hover:#d5ecfa; --soft:#213f5d;
+  --hover:#243f5a; --active-line:#729bc0; --inset:#152941;
+  accent-color:var(--accent);
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;padding:clamp(12px,3vw,38px);min-height:100vh;min-height:100dvh;
+  display:grid;place-items:center;background:var(--bg);color:var(--ink);
+  font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{width:min(100%,840px);min-width:0}
+section{display:grid;grid-template-columns:41% minmax(0,1fr);overflow:hidden;
+  border-radius:17px;border:1px solid var(--line);background:var(--panel);
+  box-shadow:0 18px 64px #01040752}
+.field{position:relative;overflow:hidden;container-type:size;border-right:1px solid var(--line);
+  background:radial-gradient(ellipse at 48% 48%,#234d78 0%,#102f50 52%,#091a30 100%)}
+.field::before{content:"";position:absolute;inset:0;
+  background:linear-gradient(#a3d6ff17 1px,transparent 1px) center / 36px 36px,
+             linear-gradient(90deg,#a3d6ff17 1px,transparent 1px) center / 36px 36px;
+  mask-image:linear-gradient(#0009,#000 35%,#000 65%,#0009)}
+/* Each map is embedded once. Size from both axes so the reticle stays round on every form. */
+.protein,.focus{position:absolute;translate:-50% -50%;aspect-ratio:1}
+.protein{background-position:center;background-size:contain;background-repeat:no-repeat}
+.stomatin{background-image:url(data:image/webp;base64,$stomatin)}
+.vault{background-image:url(data:image/webp;base64,$vault)}
+.dome{left:28%;top:15%;width:39%;width:min(39cqw,22cqh);opacity:.8}
+.shell{left:65%;top:84%;width:56%;width:min(56cqw,27cqh);opacity:.79}
+.far{filter:blur(1.7px);opacity:.26}
+.north{left:91%;top:3%;width:44%;rotate:82deg}
+.west{left:-10%;top:61%;width:30%;rotate:-55deg}
+.east{left:104%;top:30%;width:34%;rotate:35deg}
+.south{left:2%;top:96%;width:47%;rotate:-46deg}
+.focus{left:50%;top:50%;width:93%;width:min(93cqw,49cqh);
+  background:radial-gradient(closest-side,#7abeff35,transparent)}
+.focus svg{position:absolute;width:100%;height:100%;color:var(--accent)}
+.ryr{inset:0;margin:auto;width:74%;translate:none;
+  background-image:url(data:image/webp;base64,$ryr1);filter:drop-shadow(0 8px 12px #03122c88)}
+.panel,form,.credentials{display:grid;gap:18px;min-width:0}
+.panel{padding:clamp(24px,4.4vw,52px)}
+.brand{display:flex;align-items:center;gap:11px;font-size:21px;
+  font-weight:630;letter-spacing:-.03em;margin-bottom:6px}
+.brand svg{background:var(--accent);color:var(--on-accent);width:36px;height:36px;padding:5px;border-radius:9px}
+h1,p{margin:0}
+h1{font-size:clamp(21px,3vw,26px);line-height:1.25;letter-spacing:-.035em;font-weight:620}
+.host{display:block;overflow-wrap:anywhere;margin-top:6px;color:var(--accent);font-size:14px}
+label{display:grid;gap:6px;font-weight:530;font-size:14px;min-width:0}
+input,button{width:100%;min-width:0;min-height:46px;padding:10px 13px;
+  border:1px solid var(--control-line);border-radius:8px;font:inherit;font-size:16px}
+input{background:var(--input);color:var(--ink)}
+button{margin-top:3px;border-color:transparent;color:var(--on-accent);background:var(--accent);
+  font-weight:650;cursor:pointer}
+button:hover{background:var(--accent-hover)}
+.providers{display:flex;gap:3px;padding:3px;background:var(--input);border:1px solid var(--line);border-radius:10px}
+.providers button{margin:0;padding:6px;min-height:36px;font-size:14px;color:var(--muted);background:none}
+.providers button[aria-pressed=true]{color:var(--accent);background:var(--soft)}
+.providers button:hover,#toggle-register:hover{color:#edf7ff}
+#toggle-register{color:var(--accent);background:none;font-size:14px;margin:0;min-height:32px;padding:4px}
+.hint{margin-top:6px;font-size:14px;color:var(--muted)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.note,.links{color:var(--muted);font-size:13px}
+.http-note{color:#f5d196;font-size:13px}
+.error{background:#3d222a;color:#ffc4ca;border-radius:8px;padding:10px 13px;
+  overflow-wrap:anywhere;font-size:14px}
+.links{margin-top:18px;display:flex;align-items:center;justify-content:center;
+  flex-wrap:wrap;gap:5px 18px;font-size:12px}
+a{color:inherit;text-underline-offset:3px}
+a:hover{color:var(--accent)}
+@media(max-width:720px){
+  main{max-width:455px}
+  section{grid-template-columns:minmax(0,1fr)}
+  .field{height:110px;border-right:0;border-bottom:1px solid var(--line)}
+  .focus{width:110px}
+  .dome{width:19%;top:41%;left:16%}
+  .shell{width:23%;top:57%;left:84%}
+  .far{display:none}
+  .panel,form,.credentials{gap:15px}
+}
+</style>
+</head>
+<body>
+<main>
+<section aria-labelledby="login-title">
+  <div class="field" role="img" aria-label="Cryo-EM reconstructions of RyR1 in the picking reticle, human stomatin and a rabbit vault particle">
+    <div class="protein vault far north"></div>
+    <div class="protein stomatin far west"></div>
+    <div class="protein stomatin far east"></div>
+    <div class="protein vault far south"></div>
+    <div class="protein stomatin dome" title="Human stomatin · EMD-73881"></div>
+    <div class="protein vault shell" title="Rabbit vault · EMD-73814"></div>
+    <div class="focus" title="Rabbit RyR1 · EMD-74445">
+      <div class="protein ryr"></div>
+      <svg viewBox="-160 -160 320 320" fill="none" stroke="currentColor" aria-hidden="true">
+        <circle r="149" stroke-dasharray="1 6" stroke-linecap="round" opacity=".6"/>
+        <circle r="131" stroke-width="1.4"/>
+        <path d="M-151 0h34M151 0h-34M0-151v34M0 151v-34" stroke-width="2.5"/>
+        <path d="M-139 0h8M139 0h-8M0-139v8M0 139v-8" transform="rotate(45)" stroke-width="1.5"/>
+      </svg>
+    </div>
+  </div>
+  <div class="panel">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+        <circle cx="12" cy="12" r="7.8"/><path d="M12 0v7m0 10v7M0 12h7m10 0h7"/>
+        <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/>
+      </svg>
+      Live picker
+    </div>
+    $providers
+    <form method="post" action="$action">
+      $message
+      $lab_controls
+      $credentials
+      <button type="submit"$disabled>$submit</button>
+    </form>
+    $alternate
+    <p class="note">$note</p>
+  </div>
+</section>
+<div class="links">
+  <span>© Live Picker contributors · No warranty</span>
+  <a href="/license" target="_blank" rel="noopener">AGPL-3.0</a>
+  <a href="/source.zip" download="live-picker-source.zip">Download source</a>
+</div>
+</main>
+$switcher
+</body>
+</html>

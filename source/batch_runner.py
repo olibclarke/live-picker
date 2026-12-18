@@ -1,0 +1,302 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Streaming inference with a durable prefix of one JSONL row per micrograph.
+
+The caller verifies the immutable model, manifest and settings before resume.
+An atomic checksum file identifies the last committed batch. Only the unfinished
+tail can be discarded on recovery. No micrographs or dense scores are cached.
+"""
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+from threading import Event
+from typing import Callable
+
+import numpy as np
+import torch
+
+import gpu_scheduler
+from cs_bridge import positive, uid
+from model import Picker
+from real_picker import binned_input, peaks
+
+
+def peak_limit(shape, diameter, pixel):
+    """Allow more candidates on large fields and for small particles."""
+    h, w = shape
+    return max(512, math.ceil(8*h*w/(diameter/pixel)**2))
+
+
+def _geometry(items, factor):
+    if not items or type(factor) is not int or factor < 1:
+        raise ValueError("Expected exposures and a positive integer bin")
+    if len({uid(item["uid"]) for item in items}) != len(items):
+        raise ValueError("Duplicate exposure UID")
+    native = items[0]["native_shape"]
+    if len(native) != 2 or any(type(n) is not int or n < factor for n in native):
+        raise ValueError("Invalid native shape")
+    shape = tuple(n//factor for n in native)
+    pixel = positive(items[0]["psize_A"], "pixel size")
+    for item in items:
+        native_pixel = item.get("native_psize_A", pixel/factor)
+        if (item["native_shape"] != native or tuple(item["shape"]) != shape
+                or item["psize_A"] != pixel
+                or not math.isclose(native_pixel*factor, pixel, rel_tol=1e-6)):
+            raise ValueError("Batch requires a shared shape and pixel size")
+    return shape, pixel
+
+
+def _commit(file, checkpoint, digest, done, picks):
+    file.flush()
+    os.fsync(file.fileno())
+    state = dict(done=done, picks=picks, size=file.tell(), sha256=digest.hexdigest())
+    temp = checkpoint.with_suffix(".tmp")
+    with temp.open("w") as stream:
+        json.dump(state, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    temp.replace(checkpoint)
+
+
+def _score(value, kind):
+    lower = -1 if kind == "score_gaps" else 0
+    if (isinstance(value, bool) or not isinstance(value, (int, float, np.floating))
+            or not lower <= value <= 1):
+        raise ValueError(f"Expected a finite {kind} score in [{lower},1]")
+    return float(value)
+
+
+def _resume(file, checkpoint, items, overlap, filament, filament_axes=None, *,
+            relion=False, score_gap_power=False):
+    """Verify committed bytes and UID order before discarding any partial write."""
+    digest = hashlib.sha256()
+    file.seek(0)
+    if not checkpoint.exists():
+        if file.read(1):
+            raise ValueError("Missing batch checksum for existing picks")
+        _commit(file, checkpoint, digest, 0, 0)
+        return digest, 0, 0, True, 0
+    state = json.loads(checkpoint.read_text())
+    done = state["done"]
+    if type(done) is not int or not 0 <= done <= len(items):
+        raise ValueError("Invalid committed field count")
+    picks = 0
+    tracks = 0
+    scored = True
+    for i in range(done):
+        line = file.readline()
+        if not line.endswith(b"\n"):
+            raise ValueError("Truncated committed row")
+        record = json.loads(line)
+        if record["uid"] != items[i]["uid"]:
+            raise ValueError(f"Exposure UID mismatch at row {i+1}")
+        if ("filament" in record)!=filament:
+            raise ValueError("Batch picking mode changed")
+        if filament and relion:
+            from relion_export import tube_count
+            tracks += tube_count(record)
+        elif filament:
+            from filament_native import axis_config
+            if axis_config(record)!=axis_config(filament_axes or {}):
+                raise ValueError("Filament score mapping changed since this run started")
+            tracks += len(set(record["filament"]["filament/filament_uid"]))
+        # Resume a legacy coordinate-only batch in its original format.
+        if i == 0:
+            scored = "scores" in record
+        if scored != ("scores" in record):
+            raise ValueError("Mixed scored and unscored pick rows")
+        if ("overlap" in record) != overlap or (overlap and not scored):
+            raise ValueError("Batch overlap scoring mode changed")
+        if ("score_gaps" in record) != score_gap_power or (
+                score_gap_power and (not scored or overlap or filament
+                                     or "yolo_scores" in record or "power" in record)):
+            raise ValueError("Batch species score gap mode changed")
+        for key in ("scores","overlap","yolo_scores","score_gaps"):
+            if key not in record:
+                continue
+            scores = record[key]
+            if not isinstance(scores, list) or len(scores) != len(record["xy"]):
+                raise ValueError(f"Invalid {key} score count at row {i+1}")
+            for score in scores:
+                _score(score, key)
+        picks += len(record["xy"])
+        digest.update(line)
+    if (picks != state["picks"] or file.tell() != state["size"]
+            or digest.hexdigest() != state["sha256"]):
+        raise ValueError("Batch checksum mismatch")
+    if os.fstat(file.fileno()).st_size > state["size"]:
+        file.truncate()
+        os.fsync(file.fileno())
+    return digest, done, picks, scored, tracks
+
+
+def _row(item, points, factor, scored=True, overlap=False, *, combined=False, score_gap_power=False):
+    if score_gap_power and (not scored or overlap or combined):
+        raise ValueError("Species score gaps require ordinary YOLO confidence scores")
+    h, w = item["shape"]
+    nh, nw = item["native_shape"]
+    # The bin centre is at native (bin-1)/2. Fractions use the entire native
+    # detector, including any incomplete last bins that were never inferred.
+    xy, scores, overlaps, raw, gaps = [], [], [], [], []
+    for p in points:
+        x, y = p["x"], p["y"]
+        if 0 <= x < w and 0 <= y < h:
+            xy.append([((x+.5)*factor-.5)/nw, ((y+.5)*factor-.5)/nh])
+            if combined:
+                raw.append(_score(p.get("score"), "YOLO"))
+                scores.append(_score(p.get("combined"), "combined"))
+            elif scored:
+                scores.append(_score(p.get("score"), "centre"))
+            if overlap:
+                overlaps.append(_score(p.get("overlap"), "overlap"))
+            if score_gap_power:
+                gaps.append(_score(p.get("score_gap"), "score_gaps"))
+    record = dict(uid=item["uid"], xy=xy)
+    if scored:
+        record["scores"] = scores
+    if combined:
+        record["yolo_scores"] = raw
+    if overlap:
+        record["overlap"] = overlaps
+    if score_gap_power:
+        record["score_gaps"] = gaps
+    line = json.dumps(record, separators=(",", ":"), allow_nan=False)
+    return (line+"\n").encode(), len(xy)
+
+
+@torch.inference_mode()
+def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, diameter: float,
+        threshold: float, paused: Event, progress: Callable, batch_size=4, overlap_scorer=None,
+        predict_plane=None, spacing=None, filament_axes=None, read_workers=1) -> bool:
+    """Return False at a pause boundary, True on completion.
+
+    The optional scorer annotates each in-bounds point with an overlap score,
+    given the stacked CPU model inputs, per-field points and binned Å/pixel.
+    Filament predictors receive the exposure UID to match reviewed exclusions
+    when the production job has reordered or subset the fields.
+    Use parallel readers only for a thread-safe source. Rows always commit in
+    manifest order and at most one more batch is prepared ahead of inference.
+    """
+    items, factor = manifest["images"], manifest["bin"]
+    total = len(items)
+    shape, pixel = _geometry(items, factor)
+    positive(diameter, "diameter")
+    if (type(threshold) not in (float,int) or not 0 <= threshold <= 1
+            or (threshold == 0 and predict_plane is None)
+            or type(batch_size) is not int or batch_size < 1):
+        raise ValueError("Invalid threshold or batch size")
+    if predict_plane is not None and (net is not None or overlap_scorer is not None):
+        raise ValueError("Choose one inference path")
+    if type(read_workers) is not int or not 1 <= read_workers <= 4:
+        raise ValueError("Expected between one and four image readers")
+    limit = peak_limit(shape, diameter, pixel)
+    pix = pixel * 500 / diameter
+    overlap = overlap_scorer is not None
+    filament = spacing is not None
+    combined = getattr(predict_plane, 'combined', False) is True
+    score_gap_power = getattr(predict_plane, 'score_gap_power', False) is True
+    if score_gap_power and (combined or overlap or filament):
+        raise ValueError("Species score gaps require ordinary YOLO confidence scores")
+    relion = manifest.get("bridge") == "relion"
+    if filament:
+        if relion:
+            from relion_export import encode_segments
+        else:
+            from filament_native import axis_config, encode
+            filament_axes = axis_config(filament_axes or {})
+        if predict_plane is None or positive(spacing,"segment spacing") < pixel:
+            raise ValueError("A filament model and a spacing of at least one pixel are required")
+    device = next(net.parameters(), torch.empty(0)).device if net is not None else None
+
+    @torch.inference_mode()
+    def prepare(i):
+        if paused.is_set():
+            return None
+        a = read(i)
+        if (not isinstance(a, np.ndarray) or a.shape != shape or a.dtype != np.float32
+                or not np.isfinite(a).all()):
+            raise ValueError(f"Invalid binned image for UID {items[i]['uid']}")
+        # Teach consumes full binned planes. A second downsample would
+        # silently change model coordinates.
+        return a if predict_plane is not None else binned_input(a)
+
+    checkpoint = folder / "picks.commit.json"
+    with (folder / "picks.jsonl").open("a+b") as file:
+        # A second process must never race the resume scan or append duplicate rows.
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        digest, done, picks, scored, tracks = _resume(file, checkpoint, items, overlap, filament, filament_axes,
+                                                     relion=relion, score_gap_power=score_gap_power)
+        def report():
+            if filament:
+                progress(done,total,picks,tracks)
+            else:
+                progress(done,total,picks)
+        report()
+        if done == total or paused.is_set():
+            return done == total
+        if net is not None:
+            net.eval()
+        with ThreadPoolExecutor(max_workers=min(batch_size,read_workers), thread_name_prefix="micrograph") as pool:
+            def ahead(start):
+                return pool.map(prepare,range(start,min(start+batch_size,total)))
+            pending = ahead(done)
+            while done < total:
+                # Let a free reader start the next batch as soon as it
+                # finishes its own file, even if a slower read is pending.
+                end = min(total, done + batch_size)
+                following = ahead(end) if end < total else None
+                images = list(pending)
+                pending = following
+                if paused.is_set() or any(a is None for a in images):
+                    return False
+                if predict_plane is None:
+                    images = torch.cat(images)
+                if filament:
+                    # The filament predictor acquires a slot for the network
+                    # call only so CPU tracing doesn't stall other previews.
+                    fields = [predict_plane(a,threshold,exposure_uid=item["uid"])
+                              for item,a in zip(items[done:end],images,strict=True)]
+                elif predict_plane is not None:
+                    fields = []
+                    for a in images:
+                        with gpu_scheduler.slot('production', cancel=paused) as granted:
+                            if not granted:
+                                return False
+                            fields.append(predict_plane(a,threshold))
+                else:
+                    with gpu_scheduler.slot('production', cancel=paused) as granted:
+                        if not granted:
+                            return False
+                        logits = net(images.to(device)).permute(0, 2, 3, 1)
+                        if not torch.isfinite(logits).all():
+                            raise ValueError(f"Non-finite scores at fields {done+1}–{end}")
+                        fields = peaks(logits, pix, threshold, limit=limit)
+                        if overlap:
+                            h, w = shape
+                            fields = [[p for p in row if 0 <= p["x"] < w and 0 <= p["y"] < h]
+                                      for row in fields]
+                            overlap_scorer(images, fields, pixel)
+                for j,(item, points) in enumerate(zip(items[done:end], fields, strict=True)):
+                    if filament:
+                        event = (encode_segments(item, points, factor) if relion else
+                                 encode(item,points,images[j],factor=factor,diameter=diameter,spacing=spacing,
+                                        axes=filament_axes))
+                        line = (json.dumps(event,separators=(",",":"),allow_nan=False)+"\n").encode()
+                        count = len(event["xy"])
+                        tracks += len(points)
+                    else:
+                        line, count = _row(item, points, factor, scored, overlap,
+                                           combined=combined, score_gap_power=score_gap_power)
+                    file.write(line)
+                    digest.update(line)
+                    picks += count
+                done = end
+                _commit(file, checkpoint, digest, done, picks)
+                del images
+                report()
+                if paused.is_set():
+                    return done == total
+        return True

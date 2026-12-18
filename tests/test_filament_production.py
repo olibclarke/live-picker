@@ -1,0 +1,255 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Offline fresh-sample, replay and stale-launch tests for filament models."""
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+import torch
+
+import filament_yolo
+from filament_production import setup, snapshot, load
+from filament_geometry import arc_length_A
+from filament_model import Ridge
+from test_filament_model import example
+
+
+def save_legacy_fit(session,method):
+    """Create a historical fit on disk without reopening retired edit routes."""
+    cur = session.current
+    labels = cur['labels'][0]
+    result = session.fit.fit(labels,method=method)
+    session.commit(dict(cur,trained=labels.copy(),method=method,round=1,key=result['key']),model=result)
+
+
+class FilamentProductionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.threads = torch.get_num_threads()
+        torch.set_num_threads(2)
+
+    @classmethod
+    def tearDownClass(cls):
+        torch.set_num_threads(cls.threads)
+
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        sample = self.sample = SimpleNamespace(real=self.root/'stage'/'specimen', rows=[],
+                                               psize=2., identity=['sample-v1','fixture'])
+        sample.data = sample.real/'data'
+        sample.data.mkdir(parents=True)
+        for i in range(2):
+            a, line = example(18+i)
+            self.line = line['points']
+            row = dict(uid=str(2**64-i-1), psize_A=2., shape=list(a.shape), refs=[[.1,.2]])
+            for kind, img in [('raw',a), ('denoised',example(25+i)[0])]:
+                row[kind] = f'{i}-{kind}.npy'
+                np.save(sample.data/row[kind], img)
+            sample.rows.append(row)
+        self.coordinator, self.trainer = ThreadPoolExecutor(1), ThreadPoolExecutor(1)
+        self.addCleanup(self.coordinator.shutdown)
+        self.addCleanup(self.trainer.shutdown)
+
+    def open(self, kind='raw', **kw):
+        settings = dict(input_kind=kind, diameter=16., spacing=8.)
+        self.s = setup(self.sample, self.sample.real/'filaments', **{**settings, **kw})
+        return self.s.state()
+
+    def send(self, action, **kw):
+        event = dict(action=action, version=self.s.version, **kw)
+        result = self.coordinator.submit(self.s.edit,event,self.trainer,self.coordinator).result()
+        if result['busy']:
+            self.trainer.submit(lambda:None).result()
+            result = self.coordinator.submit(self.s.state).result()
+            self.assertFalse(result['busy'])
+            self.assertIsNone(result['error'])
+        return result
+
+    def freeze(self, folder, **kw):
+        opts = dict(version=self.s.version, model_id=self.s.model['key'])
+        return snapshot(self.s, folder, **{**opts, **kw})
+
+    def check_replay(self, kind, method):
+        state = self.open(kind)
+        self.assertTrue(state['production'])
+        self.assertFalse(state['has_references'] or state['benchmarks'] or state['trained_count'])
+        self.assertEqual(state['refit_method'], 'yolo')
+        self.assertEqual(state['methods'], ['yolo'])
+        self.assertEqual([f['training'] for f in state['fields']], [True,False])
+        self.assertIsNone(state['summary']['support'])
+        self.assertTrue((self.s.folder/'0.jpg').is_file())
+        self.assertFalse((self.s.folder/'0.npy').readlink().is_absolute())
+        self.assertRaises(ValueError,self.freeze,self.root)
+        self.send('label',field=0,kind='keep',points=self.line)
+        self.send('label',field=0,kind='junk',points=[[22,20],[123,18]])
+        if method=='yolo':
+            self.send('refit',method=method)
+        else:
+            with self.assertRaisesRegex(ValueError,'YOLO'):
+                self.send('refit',method=method)
+            save_legacy_fit(self.s,method)
+        state = self.send('threshold',threshold=0.)
+        self.assertTrue(state['fields'][1]['predicted'])
+        self.assertEqual(state['trained_count'],1)
+        # Manual hold-out changes are local review decisions, never training.
+        state = self.send('label',field=1,kind='junk',points=self.line)
+        self.assertFalse(state['pending'])
+        with patch('filament_cnn.train',side_effect=AssertionError('Unexpected retraining')):
+            meta = self.freeze(self.root)
+            self.assertEqual((meta['input'],meta['method'],meta['model_id']), (kind,method,state['key']))
+            predict = load(self.root,json.loads(json.dumps(meta)))
+            for i, field in enumerate(state['fields']):
+                a = np.load(self.sample.data/self.sample.rows[i][kind])
+                paths = field['predicted']
+                self.assertEqual(predict(a), paths)
+                if paths:
+                    cutoff = paths[0]['score']
+                    self.assertEqual(predict(a,cutoff), [t for t in paths if t['score']>=cutoff])
+            self.assertRaises(ValueError, predict, a[:-1])
+            self.assertRaises(ValueError, predict, np.full_like(a,np.nan))
+            self.assertRaises(ValueError, predict, a,float('nan'))
+            self.assertRaises(ValueError, load, self.root, dict(meta,spacing=3.))
+            (self.root/'model.npz').write_bytes(b'changed')
+            self.assertRaisesRegex(ValueError, 'checksum',load,self.root,meta)
+            # Whole-sample moves during installation preserve image links, fits and undo.
+            sample = self.sample
+            sample.real = sample.real.rename(self.root/'specimen')
+            sample.data = sample.real/'data'
+            self.assertEqual(self.open(kind), state)
+            self.assertFalse(self.send('undo')['fields'][1]['labels'])
+            self.assertEqual(self.send('redo')['fields'],state['fields'])
+
+    def test_raw_filter_replay(self):
+        self.check_replay('raw','filter')
+
+    def test_denoised_cnn_replay(self):
+        self.check_replay('denoised','cnn')
+
+    def test_yolo_replay_and_missing_backbone(self):
+        # Gradients, dense predictions, NPZ serialization and frozen predictions
+        # all run on CPU without requiring a pretrained checkpoint or download.
+        train = filament_yolo.train
+        with patch.object(filament_yolo,'availability',return_value=(False,'missing backbone')):
+            self.assertEqual(self.open()['yolo_fit_issue'],'missing backbone')
+            def quick_fit(frame,labels,*,device):
+                self.assertEqual(device,'cpu')
+                self.assertEqual([t['kind'] for t in labels],['keep','junk'])
+                return train(frame,labels,device=device,steps=10,pretrained=False)
+            with patch.object(filament_yolo,'train',side_effect=quick_fit) as fit:
+                self.check_replay('raw','yolo')
+            fit.assert_called_once()
+            self.assertIsNone(self.s.state()['yolo_fit_issue'])
+            self.assertEqual(self.s.export()['method'],'yolo')
+            key = self.s.model['key']
+            self.assertNotEqual(key,self.s.fit.key(self.s.current['trained'],method='cnn'))
+            checkpoint = self.s.fit.cache/key/'weights.npz'
+            checkpoint.write_bytes(b'corrupt')
+            self.assertRaisesRegex(ValueError,'checksum',self.s.fit.load,key)
+
+    def test_frozen_join_replays_and_keys_rejections_by_uid_and_pixels(self):
+        self.open()
+        self.send('label',field=0,kind='keep',points=self.line)
+        self.send('label',field=1,kind='junk',points=[[70,27],[70,55]])
+        raw = [dict(id=f'path-{j}',score=.9,points=[[x,40.] for x in range(start,start+49,4)])
+               for j,start in enumerate((8,84))]
+        ridge = Ridge(np.full((96,144),3.),np.zeros((96,144)),1,8.)
+        train = filament_yolo.train
+        with (patch.object(filament_yolo,'train',side_effect=lambda f,l,**kw:
+                    train(f,l,steps=3,pretrained=False,**kw)),
+              patch.object(filament_yolo,'ridge',return_value=ridge),
+              patch('filament_fit.trace',return_value=raw),
+              patch('filament_production.trace',return_value=raw)):
+            self.send('refit')
+            self.send('min_length',min_length_A=160.)
+            state = self.send('join',join=dict(enabled=True,max_gap=6.,stiffness=1.5))
+            expected, rejected = [f['predicted'] for f in state['fields']]
+            self.assertEqual(len(expected),1)
+            self.assertTrue(expected[0]['bridges'])
+            self.assertFalse(rejected)
+            meta = self.freeze(self.root)
+            self.assertEqual(meta['join'],state['join'])
+            self.assertRaisesRegex(ValueError,'settings',load,self.root,dict(meta,join={'enabled':False}))
+            self.send('join',join=dict(enabled=False))
+            predict = load(self.root,meta)
+            a,b = [np.load(self.sample.data/row['raw']) for row in self.sample.rows]
+            one,two = [row['uid'] for row in self.sample.rows]
+            self.assertEqual(predict(b,exposure_uid=two),rejected)
+            self.assertEqual(predict(a,exposure_uid=one),expected)
+            self.assertEqual(predict(a,exposure_uid=two),expected)
+            self.assertEqual(predict(b,exposure_uid=one),expected)
+            # RELION needs the fitted bridge tangent at each centre.
+            linked, = load(self.root,meta,keep_curve=True)(a,exposure_uid=one)
+            self.assertEqual(linked['points'],expected[0]['points'])
+            self.assertTrue(np.allclose(linked['curve'][:,1],40))
+
+    def test_never_launch_pending_stale_or_untrained(self):
+        self.open()
+        self.send('label',field=1,kind='keep',points=self.line)
+        self.assertRaises(ValueError, self.send, 'refit', method='cnn')
+        self.send('label',field=0,kind='keep',points=self.line)
+        save_legacy_fit(self.s,'filter')
+        fit = self.s.state()
+        self.assertRaises(ValueError,self.freeze,self.root,version=fit['version']-1)
+        self.assertRaises(ValueError,self.freeze,self.root,model_id='stale')
+        self.send('label',field=0,kind='junk',points=[[12,14],[44,14]])
+        self.assertRaises(ValueError,self.freeze,self.root)
+        self.assertFalse((self.root/'model.npz').exists())
+        self.send('undo')
+        self.freeze(self.root)
+        self.assertRaises(FileExistsError,self.freeze,self.root)
+
+    def test_length_filter_uses_smoothed_centres_and_replays_frozen_floor(self):
+        self.open()
+        self.send('label',field=0,kind='keep',points=self.line)
+        save_legacy_fit(self.s,'filter')
+        all_paths = self.send('threshold',threshold=0.)['fields'][1]['predicted']
+        self.assertTrue(all_paths)
+        lengths = [arc_length_A(p['points'],2.,8.) for p in all_paths]
+        self.assertEqual(lengths,[p['length_A'] for p in all_paths])
+        image = np.load(self.sample.data/'1-raw.npy')
+        floor = max(lengths)
+        with patch('filament_session.smooth_prediction',side_effect=AssertionError('Repeated smoothing')):
+            at = self.send('min_length',min_length_A=floor)
+            self.assertEqual(at['fields'][1]['predicted'],[t for t in all_paths if t['length_A']>=floor])
+            self.assertEqual(at['summary']['pred_traces'],len(at['fields'][1]['predicted']))
+            hidden = self.send('min_length',min_length_A=floor+.0001)
+        self.assertFalse(hidden['fields'][1]['predicted'])
+        self.assertEqual(hidden['summary']['pred_segments'],0)
+        meta = self.freeze(self.root)
+        self.assertEqual(meta['min_length_A'],floor+.0001)
+        self.send('undo')
+        self.assertEqual(load(self.root,meta)(image),[])
+        self.assertRaises(ValueError,load,self.root,dict(meta,min_length_A=0.))
+
+        # Legacy snapshots carry no minimum length in the archive or run metadata.
+        path = self.root/'model.npz'
+        with np.load(path,allow_pickle=False) as f:
+            payload = dict(f)
+        legacy = json.loads(payload.pop('metadata').item())
+        legacy.pop('min_length_A')
+        np.savez(path,metadata=json.dumps(legacy),**payload)
+        legacy['sha256'] = sha256(path.read_bytes()).hexdigest()
+        self.assertEqual(load(self.root,legacy)(image),all_paths)
+
+    def test_reopen_never_silently_changes_input_or_scale(self):
+        self.open()
+        state = self.send('label',field=0,kind='keep',points=self.line)
+        journal = self.s.journal.read_bytes()
+        self.assertRaises(ValueError,self.open,'denoised')
+        self.assertRaises(ValueError,self.open,spacing=7.)
+        self.assertRaises(ValueError,self.open,diameter=float('nan'))
+        self.assertEqual(self.open(),state)
+        np.save(self.sample.data/'0-raw.npy', example(51)[0])
+        self.assertRaises(ValueError,self.open)
+        self.assertEqual(self.s.journal.read_bytes(),journal)
+
+
+if __name__ == '__main__':
+    unittest.main()

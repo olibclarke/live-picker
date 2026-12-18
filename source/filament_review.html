@@ -1,0 +1,1866 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Filament review · Live picker</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme:dark;
+  --bg:#08111e; --panel:#111f30; --surface:#192d43; --input:#0a1625;
+  --ink:#eef6ff; --muted:#afc3d8; --line:#324961; --control-line:#435c77;
+  --accent:#b9d9eb; --on-accent:#0b2746; --accent-hover:#d5ecfa; --soft:#213f5d;
+  --hover:#243f5a; --active-line:#729bc0; --inset:#152941;
+  accent-color:var(--accent);
+  --amber:#ffcd82; --predicted:#67efff; --refs:#ff9bda; --keep:#8df6ad;
+  --junk:#ff8a77; --selected:#ffdf59; --bridge:#ffc343;
+}
+* {box-sizing:border-box}
+body {
+  margin:0;color:var(--ink);background:var(--bg);padding:clamp(5px,1vw,16px);
+  font:14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums;
+}
+main {
+  margin:auto;max-width:1920px;height:calc(100dvh - clamp(10px,2vw,32px));min-height:625px;
+  display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel);
+}
+h1,h2,p,dl,dd {margin:0}
+h1 {font-size:18px;letter-spacing:-.35px}
+h2 {font-size:14px;font-weight:600}
+small,.sub,dt,summary,footer {font-size:12px;color:var(--muted)}
+strong {font-weight:620}
+header,footer,.row,.tools,.pair,.legend,.legend label,.nav,.toolbar,.badge,.button,button {
+  display:flex;flex-wrap:wrap;align-items:center;gap:8px;
+}
+header,footer {background:var(--surface);padding:11px 15px;gap:12px}
+header {border-bottom:1px solid var(--line)}
+footer {border-top:1px solid var(--line);padding-block:8px;justify-content:space-between}
+.push {margin-left:auto}
+.space {justify-content:space-between}
+.badge {padding:4px 8px;color:var(--accent);background:var(--soft);border-radius:6px;font-size:12px;font-weight:600}
+#role[data-held=true] {color:var(--amber);background:#393126}
+#title {max-width:min(420px,32vw);overflow:hidden;white-space:nowrap;display:block;text-overflow:ellipsis}
+#activity {color:var(--muted);font-size:12px}
+#activity[data-busy=true] {color:var(--accent)}
+button,.button,select,input[type=search],input[type=number] {
+  appearance:auto;border:1px solid var(--control-line);background:var(--surface);border-radius:7px;
+  padding:6px 10px;font:inherit;line-height:1.3;color:inherit;min-width:0;min-height:32px;
+}
+button,.button {justify-content:center;white-space:nowrap;font-weight:520;text-decoration:none;touch-action:manipulation}
+button,.button,select {font-size:13px}
+select,input[type=search],input[type=number] {background:var(--input);padding-inline:7px}
+select {text-overflow:ellipsis}
+button:enabled,.button[href],select:enabled,summary,.legend label,input[type=range]:enabled,input[type=checkbox] {cursor:pointer}
+button:enabled:hover,.button[href]:hover,select:enabled:hover {border-color:var(--accent);background:var(--hover)}
+button[aria-pressed=true] {background:var(--soft);color:var(--accent);border-color:var(--active-line)}
+.primary {background:var(--accent);color:var(--on-accent);border-color:var(--accent);font-weight:630}
+.primary:enabled:hover,.primary[href]:hover {background:var(--accent-hover)}
+#home {color:var(--accent)}
+:disabled,.button[aria-disabled=true] {opacity:.45;cursor:default}
+:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+input {accent-color:var(--accent);margin:0}
+.pair {gap:0;flex-wrap:nowrap}
+.pair>* {border-radius:0}
+.pair>*+* {margin-left:-1px}
+.pair>*:first-child {border-radius:6px 0 0 6px}
+.pair>*:last-child {border-radius:0 6px 6px 0}
+.pair>*:hover,.pair>*:focus-visible {z-index:1}
+.arrow {min-width:33px;padding:3px 8px;font-size:17px}
+#alert {background:#3d222a;color:#ffc4ca;padding:8px 14px}
+#problem {flex:1;overflow-wrap:anywhere}
+.layout {display:grid;grid-template-columns:minmax(0,1fr) clamp(335px,26vw,400px);min-height:0;flex:1}
+.viewer {display:flex;flex-direction:column;min-width:0;min-height:0;padding:11px;gap:9px}
+.nav {flex-wrap:nowrap}
+#micrograph-info{display:flex;align-items:baseline;gap:12px;font-size:12px;color:var(--muted);min-width:0}
+#micrograph-defocus{color:var(--accent);font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}
+#micrograph-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:text;min-width:0}
+#field {flex:1}
+#search {width:clamp(115px,14vw,200px);font-size:13px}
+.toolbar {gap:7px}
+.tools {gap:5px}
+.toolbar button {padding:5px 9px;min-height:31px}
+#zoom {min-width:49px;text-align:center;font-size:12px;color:var(--muted)}
+#view {position:relative;min-height:0;flex:1;background:#080f15;border:1px solid var(--line);border-radius:7px;overflow:hidden}
+canvas {display:block;width:100%;height:100%;position:absolute;inset:0;touch-action:none;cursor:crosshair}
+canvas:focus-visible {outline-offset:-3px}
+#bend-handle {
+  position:absolute;pointer-events:none;transform:translate(-50%,-50%) rotate(45deg);
+  width:14px;height:14px;border-radius:3px;background:var(--selected);
+  border:2px solid #281f0b;box-shadow:0 0 0 1px #fff6bc,1px 1px 5px #0009;
+}
+#bend-handle::after {content:"";position:absolute;inset:3px;background:#281f0b;border-radius:50%}
+#bend-handle[data-active=true] {background:#fff6bc}
+#loading {position:absolute;inset:0;display:grid;place-items:center;background:#08111ec7;color:var(--muted);pointer-events:none}
+.legend {gap:8px 15px;line-height:1.4}
+.legend label {gap:6px;font-size:12px}
+.legend input {accent-color:currentColor}
+.legend .key {display:inline-block;width:17px;border-top:2px solid currentColor}
+.legend .dashed {border-top-style:dashed}
+#ridge-tools {display:contents}
+#ridge-tools label {color:#ffcd76}
+#ridge-tools label+label {color:#c5d6ff}
+#ridge-info {font-size:12px;color:var(--muted);min-height:17px}
+#ridge-status {color:var(--amber)}
+#heat-scale {display:inline-block;width:64px;height:7px;background:linear-gradient(90deg,#6a5f5a,#bd7043,#ffe531);border-radius:3px}
+#instruction {font-size:12px;min-height:17px;color:var(--muted)}
+#instruction[data-draft=true] {color:var(--selected)}
+aside {overflow:auto;border-left:1px solid var(--line);background:#132337;min-width:0}
+aside section {padding:14px 16px}
+aside section+section {border-top:1px solid var(--line)}
+aside .row+.row,.block {margin-top:10px}
+#models {padding-block:11px;background:var(--inset)}
+#models>.row {flex-wrap:nowrap}
+#models label {font-weight:600}
+#model {flex:1;color:var(--accent);font-weight:600}
+#preset-note {margin-top:6px}
+#benchmarks summary {color:var(--accent);padding-block:6px 0;font-weight:550}
+#benchmark-table {font-size:12px;margin-block:6px}
+#benchmark-table th,#benchmark-table td {padding:3px 4px}
+#benchmark-table tbody tr[aria-current=true] {background:var(--soft)}
+#benchmark-table tbody tr[aria-current=true] th {color:var(--accent);font-weight:600}
+#benchmark-table button {padding:0;min-height:22px;background:none;border:none;color:inherit;font:inherit}
+#benchmark-table button:hover {color:var(--accent);text-decoration:underline}
+#benchmark-table small {display:block}
+#refit-method {width:36%}
+#method {color:var(--accent);font-size:12px}
+#join-controls {padding-block:10px}
+#join-controls label {display:flex;align-items:center;gap:6px}
+#join-controls .row {gap:5px}
+#join-count {color:var(--bridge);font-size:12px;font-weight:600;padding:3px 7px;min-height:26px;gap:6px}
+#join-count::before {content:"";width:18px;border-top:2px dashed}
+#join-count:enabled::after {content:"›";font-size:15px;line-height:1}
+#join-options summary {color:var(--accent);margin-top:5px}
+#join-options label {margin-top:8px;font-size:13px}
+#join-options output {font-size:13px;margin-left:auto}
+#join-options input[type=range] {display:block;width:100%;margin:5px 0}
+#originals-label {color:#cedce5}
+#selection {background:var(--surface)}
+#selection .row {flex-wrap:nowrap}
+#selection .trace-heading {flex-wrap:wrap;gap:5px 8px}
+#smooth {min-height:27px;padding:3px 8px;color:var(--accent);font-size:12px}
+#group {width:36%}
+#track {flex:1}
+#selection .arrow {min-width:28px}
+#decision {font-size:12px}
+dl {display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:10px;margin-top:11px}
+dd {font-size:16px;font-weight:580}
+#length {overflow-wrap:anywhere}
+.actions {display:flex;gap:7px;margin-top:12px}
+.actions button {flex:1;font-weight:600}
+#accept {color:var(--keep);background:#193a35;border-color:#366251}
+#reject {color:#ffaba2;background:#3d2830;border-color:#684047}
+#accept:hover,#reject:hover {border-color:currentColor}
+#remove {font-size:12px;color:var(--junk)}
+#draft-controls {background:var(--surface)}
+#draft-kind {flex:1}
+#finish {min-width:95px}
+#threshold,#min-length {display:block;width:100%;margin-top:6px}
+#length-controls {margin-top:8px}
+#length-controls .row {flex-wrap:nowrap}
+#min-length-A {width:102px;min-height:27px;padding:3px 5px;text-align:right;color:var(--accent);font-weight:600}
+#length-hint {display:block;margin-top:4px}
+#compare[data-preview=true] #metrics {opacity:.55}
+output {font-size:15px;color:var(--accent);font-weight:600}
+#round {font-size:12px;color:var(--accent)}
+#train-counts {color:var(--ink)}
+#clear-training {font-size:12px;padding:5px 8px;color:var(--amber);min-height:29px}
+#train-note {line-height:1.45;margin-bottom:9px}
+#fit-issue {margin-top:8px;color:var(--amber)}
+#compare {padding-bottom:12px}
+table {border-collapse:collapse;width:100%;font-size:13px;margin-block:7px;text-align:right}
+th,td {padding:4px 0;font-weight:520}
+th:first-child {text-align:left;font-weight:400}
+thead th {font-size:12px;color:var(--muted)}
+tbody tr {border-top:1px solid var(--line)}
+td:last-child {color:var(--accent)}
+summary {padding-block:5px}
+details p {margin-top:6px}
+#guide {font-size:12px;color:var(--muted)}
+kbd {font:11px ui-monospace,monospace;opacity:.8}
+[hidden] {display:none!important}
+@media(min-width:1100px) and (max-height:975px) {
+  aside section {padding:10px 14px}
+  aside .row+.row,.block,dl,.actions {margin-top:7px}
+  th,td {padding-block:3px}
+  header {padding-block:8px}
+}
+@media(max-width:1050px) {
+  .layout {grid-template-columns:minmax(0,1fr) 310px}
+  aside section {padding:11px}
+  #title {max-width:200px}
+  .viewer {padding:8px}
+  .toolbar button {padding-inline:7px}
+  .legend {gap:7px 10px}
+}
+@media(max-width:830px) {
+  main {height:auto;min-height:0}
+  .layout {display:block}
+  #view {height:clamp(300px,58dvh,650px);flex:none}
+  aside {overflow:visible;border-left:0;border-top:1px solid var(--line)}
+  header {padding:9px;gap:7px}
+  #title {max-width:100%}
+  .nav {flex-wrap:wrap}
+  #field {min-width:45%}
+  #search {flex:1 1 145px}
+  footer {gap:6px}
+}
+#models-bar{width:100%;display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px}
+#models-active{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--accent)}
+#models-open{font-size:12px;min-height:28px;padding:4px 8px}
+#models-dialog{background:var(--panel);color:var(--ink);padding:18px;width:min(460px,95vw);max-height:93dvh;
+  border:1px solid var(--control-line);border-radius:12px;overflow-wrap:anywhere;overflow:auto}
+#models-dialog::backdrop{background:#050b12bb;backdrop-filter:blur(3px)}
+#models-dialog h2{font-size:17px;letter-spacing:-.25px}
+#models-dialog p{font-size:13px;line-height:1.45;color:var(--muted)}
+#models-dialog label{font-size:13px;font-weight:600;color:var(--ink)}
+#models-dialog section{display:grid;gap:8px;grid-template-columns:minmax(0,1fr);margin-top:14px}
+#models-dialog section+section{padding-top:14px;border-top:1px solid var(--line)}
+#models-dialog form{display:flex;gap:8px}
+#models-dialog input{min-width:0;flex:1;background:var(--input);border:1px solid var(--control-line);border-radius:6px;
+  padding:6px 8px;color:var(--ink);font:inherit;cursor:text}
+#models-close{font-size:17px;min-width:31px;padding:0}
+#models-dialog #models-warning{color:var(--amber)}
+#models-dialog #models-status{color:var(--accent);margin-top:10px}
+#models-dialog #models-status:empty{display:none}
+#models-dialog #models-status[data-error=true]{color:#ff9ca9}
+#models-use{margin-top:4px;white-space:normal}
+#models-transfer button{flex:1 1 128px}
+.source-links{font-size:12px}.source-links a{white-space:nowrap;color:inherit;text-decoration:underline;text-underline-offset:3px}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <a class="button" id="home" href="/">← Live picker</a>
+  <h1>Filament review</h1>
+  <span class="badge" id="title">Loading…</span>
+  <span id="activity" role="status" class="push" aria-live="polite"></span>
+  <div class="pair"><button id="undo" title="Undo (Ctrl or ⌘ Z)" disabled>Undo</button><button id="redo" title="Redo (Ctrl or ⌘ Shift Z)" disabled>Redo</button></div>
+  <a class="button" id="export" aria-disabled="true" download>Download reviewed ↓</a>
+  <button id="run-filaments" class="primary" hidden disabled>Run filaments…</button>
+</header>
+<div class="row" id="alert" role="alert" hidden><span id="problem"></span><button id="reload">Reload state</button></div>
+<div class="layout" id="workspace" inert>
+<section class="viewer" aria-label="Filament workspace">
+  <div class="nav">
+    <div class="pair">
+      <button class="arrow" id="prev" aria-label="Previous field" disabled>‹</button>
+      <button class="arrow" id="next" aria-label="Next field" disabled>›</button>
+    </div>
+    <select id="field" aria-label="Micrograph" disabled></select>
+    <input id="search" type="search" placeholder="Find field or UID" aria-label="Find by number, name or UID" autocomplete="off">
+    <span id="role" class="badge"></span>
+  </div>
+  <div id="micrograph-info" hidden>
+      <span id="micrograph-defocus" hidden></span><span id="micrograph-name"></span>
+    </div>
+  <div class="toolbar">
+    <div class="pair" aria-label="Tools" role="group">
+      <button id="select" aria-pressed="true" title="Select the closest visible trace (S)">Select</button>
+      <button id="trace" aria-pressed="false" title="Click both ends of a filament. Drag the middle diamond to adjust the curve (T)">Trace</button>
+      <button id="draw" aria-pressed="false" title="Draw a new trace (D)">Draw</button>
+      <button id="move" aria-pressed="false" title="Move or insert nodes in the selected trace (M)">Move nodes</button>
+      <button id="pan" aria-pressed="false" title="Pan the image or hold Space while dragging">Pan</button>
+    </div>
+    <div class="tools push">
+      <button id="locate" title="Zoom to the selected trace (F)">Focus trace</button>
+      <button id="out" class="arrow" aria-label="Zoom out">−</button>
+      <span id="zoom">1.0×</span>
+      <button id="in" class="arrow" aria-label="Zoom in">+</button>
+      <button id="fit" title="Fit the entire micrograph (0)">Fit</button>
+    </div>
+  </div>
+  <div id="view">
+    <canvas id="canvas" tabindex="0" aria-label="Micrograph with selectable filament traces" aria-describedby="instruction"></canvas>
+    <span id="bend-handle" aria-hidden="true" hidden></span>
+    <span id="loading">Loading micrograph…</span>
+  </div>
+  <div class="legend">
+    <label style="color:var(--predicted)"><input id="predicted" type="checkbox" checked><i class="key"></i><span id="model-key">Model</span> <span id="np"></span></label>
+    <label id="ref-legend" style="color:var(--refs)"><input id="refs" type="checkbox" checked><i class="key dashed"></i>Reference <span id="nr"></span></label>
+    <label style="color:var(--keep)"><input id="keep" type="checkbox" checked>Accepted <span id="nk"></span></label>
+    <label style="color:var(--junk)"><input id="junk" type="checkbox" checked>Rejected <span id="nj"></span></label>
+    <label><input id="segments" type="checkbox">Segments</label>
+    <span id="ridge-tools" hidden>
+      <label title="Show local line response before linking or applying the model cutoff"><input id="response" type="checkbox">Response</label>
+      <label title="Show the local tangent axis at strong response peaks"><input id="direction" type="checkbox">Direction</label>
+    </span>
+    <button class="push" id="hide" aria-pressed="false" title="Toggle all overlays (H)">Hide overlays</button>
+  </div>
+  <div class="row" id="ridge-info" hidden>
+    <span id="heat-key">Response &nbsp; 0 <i id="heat-scale"></i> 4+</span>
+    <span id="angle-key">Tangents at local peaks ≥ 3.5</span>
+    <span id="ridge-status" role="status"></span>
+  </div>
+  <p id="instruction" aria-live="polite"></p>
+</section>
+<aside aria-label="Review and model controls">
+  <section id="models" hidden>
+    <div class="row">
+      <label for="model">Model preset</label>
+      <select id="model" aria-describedby="preset-note" disabled></select>
+    </div>
+    <p class="sub" id="preset-note">Loading a preset replaces field 1 labels, resets the cutoff and turns off joining. Undo restores them.</p>
+    <details id="benchmarks">
+      <summary>Compare held-out benchmarks</summary>
+      <p class="sub" id="benchmark-note"></p>
+      <table id="benchmark-table" aria-label="Fixed held-out benchmark by detector and field 1 training set size">
+        <thead><tr><th scope="col">Training</th><th scope="col">Coverage</th><th scope="col">Support</th><th scope="col" title="Harmonic mean of coverage and support">F1</th><th scope="col">Recovered</th></tr></thead>
+        <tbody id="benchmark-rows"></tbody>
+      </table>
+      <p class="sub">Training counts are field 1 traces. These benchmarks show the original, unjoined predictions. The live comparison below reflects your settings.</p>
+    </details>
+  </section>
+  <section id="join-controls" hidden>
+    <div class="row space">
+      <label><input id="join" type="checkbox" aria-describedby="join-hint"><strong>Join fragments</strong></label>
+      <button id="join-count" title="Focus the next bridge on this image" hidden></button>
+    </div>
+    <p class="sub" id="join-hint">Match smooth backbones across gaps without refitting YOLO.</p>
+    <details id="join-options" hidden>
+      <summary>Adjust joins</summary>
+      <label for="max-gap">Maximum gap <output id="gap-value" for="max-gap"></output></label>
+      <input type="range" id="max-gap" min="0.5" max="16" step="0.5" value="10">
+      <label for="stiffness">Filament stiffness <output id="stiffness-value" for="stiffness"></output></label>
+      <input type="range" id="stiffness" min="0.25" max="4" step="0.25" value="1">
+      <p class="sub">Higher stiffness favors straighter connections. Rejected paths block joins. The length filter runs after joining.</p>
+      <label id="originals-label" hidden title="All fragments above the score cutoff, before joining and length filtering. Display only."><input id="originals" type="checkbox">Show original fragments in gray</label>
+    </details>
+  </section>
+  <section id="selection">
+    <div class="row trace-heading">
+      <h2>Selected trace</h2><span id="decision" class="push"></span>
+      <button id="smooth" title="Preview a smoother path with the same endpoints. Save to keep it." hidden disabled>Smooth</button>
+    </div>
+    <div class="row">
+      <select id="group" aria-label="Trace source"><option value="predicted">Model</option><option value="refs">Reference</option><option value="labels">Reviewed</option></select>
+      <select id="track" aria-label="Selected trace"></select>
+      <div class="pair"><button class="arrow" id="back" aria-label="Previous trace">‹</button><button class="arrow" id="forward" aria-label="Next trace">›</button></div>
+    </div>
+    <dl>
+      <div><dt>Length</dt><dd id="length">—</dd></div>
+      <div><dt>Centres</dt><dd id="centres">—</dd></div>
+      <div><dt>Score</dt><dd id="score">—</dd></div>
+    </dl>
+    <div class="actions">
+      <button id="accept" disabled>Accept <kbd>A</kbd></button><button id="reject" disabled>Reject <kbd>X</kbd></button>
+      <button id="remove" title="Remove saved label" hidden>Remove</button>
+    </div>
+  </section>
+  <section id="draft-controls" hidden>
+    <div class="row space"><h2 id="draft-title">Draw a trace</h2><small id="nodes"></small></div>
+    <div class="row">
+      <select id="draft-kind" aria-label="Trace decision"><option value="keep">Accept</option><option value="junk">Reject</option></select>
+      <button id="cancel">Cancel</button><button class="primary" id="finish" disabled>Finish</button>
+    </div>
+    <p class="sub block" id="draft-help"></p>
+  </section>
+  <section>
+    <div class="row space"><h2 id="training">Training labels</h2><span id="round"></span></div>
+    <div class="row space">
+      <span id="train-counts" class="sub"></span><button id="go-train">Go to field 1</button>
+      <button id="clear-training" hidden title="Clear field 1 labels and reset the model to the untrained dark-line filter. Undo restores the model and labels.">Start from scratch</button>
+    </div>
+    <p id="train-note" class="sub block"></p>
+      <div id="models-bar" class="block" hidden>
+        <span>Starting weights</span><b id="models-active"></b>
+        <button id="models-open" aria-haspopup="dialog" aria-controls="models-dialog">Models…</button>
+      </div>
+    <div class="row">
+      <select id="refit-method" aria-label="Method to refit on current field 1 labels" title="Method to refit on current field 1 labels" hidden></select>
+      <button class="primary" style="flex:1" id="refit" disabled>Refit model</button>
+    </div>
+    <p id="fit-issue" class="sub" role="status" hidden></p>
+    <div class="row space"><label for="threshold">Score cutoff</label><output id="value" for="threshold">—</output></div>
+    <input type="range" id="threshold" min="0" max="1" step="0.01" disabled>
+    <div id="length-controls" hidden>
+      <div class="row space">
+        <label for="min-length">Minimum length</label>
+        <label class="row"><input id="min-length-A" type="number" min="0" step="any" required
+          aria-label="Minimum filament length in angstroms" aria-describedby="length-hint" disabled>Å</label>
+      </div>
+      <input id="min-length" type="range" min="0" max="1" step="1" aria-describedby="length-hint" disabled>
+      <small id="length-hint">Filters predictions and downloads. Labels stay saved.</small>
+    </div>
+  </section>
+  <section id="compare">
+    <div class="row space"><h2 id="compare-title">Model vs Reference</h2><span id="method" hidden></span></div>
+    <table>
+      <thead><tr><th scope="col">Predictions</th><th id="field-number" scope="col">Field</th><th scope="col">Held out</th></tr></thead>
+      <tbody id="metrics"></tbody>
+    </table>
+    <p class="sub" id="guide">Reference may be incomplete. Counts compare unedited predictions with Reference and exclude review labels.</p>
+    <details id="agreement"><summary>How agreement is measured</summary>
+      <p class="sub" id="tolerance"></p>
+      <p class="sub">Coverage measures the fraction of Reference length covered. Support measures the fraction of model length near a compatible Reference trace. F1 is the harmonic mean of coverage and support. A recovered trace has at least half its length covered by one prediction.</p>
+      <p class="sub">Segment counts use samples at the nominal spacing. The overlay shows stored centres, so its count may differ.</p>
+    </details>
+  </section>
+</aside>
+</div>
+<footer>
+  <span id="calibration"></span>
+  <span id="export-note">Reviewed JSON · No CryoSPARC job is created.</span>
+<span class="source-links">© Live Picker contributors · No warranty · <a href="/license" target="_blank" rel="noopener">AGPL-3.0</a> · <a href="/source.zip" download="live-picker-source.zip">Download source</a></span></footer>
+</main>
+<dialog id="models-dialog" aria-labelledby="models-heading">
+  <div class="row space">
+    <h2 id="models-heading">Filament models</h2>
+    <button id="models-close" aria-label="Close models">×</button>
+  </div>
+  <section>
+    <label for="models-save-name">Save the current fit</label>
+    <p id="models-fit"></p>
+    <form id="models-save-form">
+      <input id="models-save-name" required maxlength="64" placeholder="New model name" autocomplete="off" aria-describedby="models-fit">
+      <button id="models-save" type="submit">Save model</button>
+    </form>
+  </section>
+  <section>
+    <label for="models-select">Starting weights for this sample</label>
+    <select id="models-select" aria-describedby="models-source models-warning models-note" autofocus></select>
+    <p id="models-source"></p>
+    <p id="models-warning" hidden></p>
+    <form id="models-rename-form" hidden>
+      <input id="models-rename-name" required maxlength="64" aria-label="New name for selected model" autocomplete="off">
+      <button id="models-rename" type="submit">Rename</button>
+    </form>
+    <p id="models-note"></p>
+    <button id="models-use" class="primary">Use as starting weights</button>
+  </section>
+  <section id="models-transfer">
+    <div class="row">
+      <button id="models-import" aria-describedby="models-sharing">Import model…</button>
+      <input id="models-file" type="file" accept=".safetensors" hidden>
+      <button id="models-export" aria-describedby="models-sharing">Export model</button>
+    </div>
+    <p id="models-sharing">The .safetensors file contains the selected model’s name, type, input, size and weights. It omits sample details, images, labels and credentials.</p>
+  </section>
+  <p id="models-status" role="status"></p>
+</dialog>
+<script>
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const put = (id,text) => { if ($(id).textContent !== String(text)) $(id).textContent = text; };
+const api = '/api/filaments', canvas = $('canvas'), ctx = canvas.getContext('2d',{alpha:false});
+const colors = {}, groups = ['predicted','refs','labels'];
+for (const id of ['predicted','refs','keep','junk','selected','bridge']) {
+  colors[id] = getComputedStyle(document.documentElement).getPropertyValue('--'+id).trim();
+}
+const fmt = (n,d=1,unit='') => Number.isFinite(n) ? n.toFixed(d)+unit : '—';
+const pct = n => Number.isFinite(n) ? fmt(100*n,1,'%') : '—';
+const clamp = (n,a,b) => Math.max(a,Math.min(n,b));
+const dist = (a,b) => Math.hypot(a[0]-b[0],a[1]-b[1]);
+const length = points => points.slice(1).reduce((s,p,i) => s+dist(p,points[i]),0)*state.psize;
+const traceLength = t => t.length_A ?? length(t.points);
+let state, field=0, group='predicted', index=0, img=null, loadId=0;
+let tool='select', draft=null, drag=null, space=false, hidden=false, cursor=null;
+let sending=false, resetting=false, following=null, poll, drawing=false, filtered=[];
+let presets=[], refitMethod, switching=false, joinStatus='';
+let ridgeMap, ridgeFetch;
+let lengthBank=null, lengthPreview=null;
+const predictions = f => lengthPreview?.get(f.uid) ?? f.predicted;
+const bridgeCount = f => predictions(f).reduce((total,t)=>total+(t.bridges?.length || 0),0);
+let zoom=1, pan=[0,0], width=1, height=1, ratio=1;
+const current = () => state.fields[field];
+const list = () => current()[group];
+const selected = () => list()[index];
+const layer = (g,t) => g==='labels' ? t.kind : g;
+const visible = (g,t) => !hidden && $(layer(g,t)).checked;
+const locked = () => sending || state.busy;
+const canEdit = () => !!img && !locked() && !draft && !hidden;
+const production = () => state.production===true;
+const savedPreview = () => !!state.start_model && !state.trained_count;
+const hasRefs = () => state.has_references!==false;
+const canRun = () => production() && state.method==='yolo' && state.trained_count>0 && !state.pending && !locked() && !lengthPreview &&
+  !!state.key && !!state.sample && !draft && !drag && !!img;
+const canBend = () => state.model_id!=null || state.smoothing===true;
+const scale = () => Math.min(width/state.width,height/state.height)*zoom;
+const fieldName = i => (i+1)+' / '+state.fields.length+' · '+state.fields[i].name;
+const methodNames = {filter:'Filter',cnn:'CNN',yolo:'YOLO'};
+const methodOf = r => r.method || (r.id || r.model_id || '').match(/^(cnn|yolo)-/)?.[1] || 'filter';
+const methodName = r => methodNames[methodOf(r)];
+const budget = r => r.n ?? Number(r.id.split('-').at(-1));
+const sameCentres = (a,b) => a.length===b.length && a.every((p,i) => dist(p,b[i])<.01);
+// Saving may distribute segment centres evenly along the supplied polyline.
+// Check that whole path, since separate crossing filaments can share endpoints.
+function samePath(points,label) {
+  if (dist(points[0],label[0])>.01 || dist(points.at(-1),label.at(-1))>.01) return false;
+  if (sameCentres(points,label)) return true;
+  const arc=[0];
+  for (let i=1;i<points.length;i++) arc.push(arc[i-1]+dist(points[i],points[i-1]));
+  let j=1;
+  for (let i=1;i<label.length-1;i++) {
+    const d=arc.at(-1)*i/(label.length-1);
+    while (j<arc.length-1 && arc[j]<d) j++;
+    const t=(d-arc[j-1])/(arc[j]-arc[j-1] || 1);
+    if (dist(points[j].map((v,k) => t*v+(1-t)*points[j-1][k]),label[i])>.01) return false;
+  }
+  return true;
+}
+const saved = t => {
+  if (!t) return;
+  if (t.kind) return t;
+  return current().labels.find(r => samePath(t.points,r.points) || (r.replaced && samePath(t.points,r.replaced)));
+};
+
+function error(message='') {
+  put('problem',message);
+  $('alert').hidden = !message;
+}
+async function request(body,path=api,signal) {
+  const result = await fetch(path,body ? {method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({version:state.version,...body}),signal} : {cache:'no-store',signal});
+  const data = await result.json();
+  if (!result.ok) throw new Error(data.error || 'Request failed. Reload the current state.');
+  return data;
+}
+
+// Only older connected samples need a separate, read-only CTF lookup.
+// Keep the response keyed by UID so switching fields cannot mix estimates.
+let savedDefocus={};
+function showMicrograph(mic){
+  const name=mic.filename||"";
+  const {df1_A:a,df2_A:b}=savedDefocus[mic.uid]||mic;
+  const known=Number.isFinite(a)&&Number.isFinite(b)&&(a!==0||b!==0);
+  $("micrograph-info").hidden=!name&&!known;
+  $("micrograph-name").textContent=name;
+  $("micrograph-name").title=name;
+  const value=$("micrograph-defocus");
+  value.hidden=!known;
+  value.textContent=known?"Defocus "+((a+b)/20000).toFixed(2)+" µm":"";
+  value.title=known?"Mean defocus · DF1 "+a.toFixed(1)+" Å · DF2 "+b.toFixed(1)+" Å":"";
+}
+async function loadDefocus(sample){
+  savedDefocus={};
+  if(!sample||state.fields.some(m=>Number.isFinite(m.df1_A)))return;
+  try{
+    const reply=await fetch("/api/defocus?sample="+encodeURIComponent(sample),{cache:"no-store"});
+    if(!reply.ok)return;
+    const values=await reply.json();
+    if(state.sample===sample){
+      savedDefocus=values;
+      showMicrograph(current());
+    }
+  }catch{ /* Optional source metadata can be unavailable offline. */ }
+}
+function options() {
+  showMicrograph(current());
+  const term = $('search').value.trim().toLowerCase();
+  filtered = [];
+  const choices = [];
+  state.fields.forEach((f,i) => {
+    if (term && String(i+1)!==term && ![f.name,f.uid,f.filename].join(' ').toLowerCase().includes(term)) return;
+    const option = new Option(fieldName(i),String(i));
+    option.title = f.name+' · '+f.uid;
+    choices.push(option);
+    filtered.push(i);
+  });
+  if (!filtered.includes(field)) choices.unshift(new Option(filtered.length ? 'Choose a match…' : 'No matching field',''));
+  $('field').replaceChildren(...choices);
+  $('field').value = filtered.includes(field) ? String(field) : '';
+  $('field').title = current().name+' · '+current().uid;
+}
+function choose(g,i,show=true) {
+  group=g;
+  index=i;
+  if (show && selected()) {
+    hidden=false;
+    $(layer(group,selected())).checked=true;
+    if (zoom>1 && !draft) {
+      const [x0,y0]=imagePoint([0,0]), [x1,y1]=imagePoint([width,height]);
+      if (!selected().points.some(([x,y]) => x>=x0 && x<=x1 && y>=y0 && y<=y1)) focusTrace();
+    }
+  }
+}
+function firstVisible() {
+  for (const g of groups) {
+    const i = current()[g].findIndex(t => visible(g,t));
+    if (i!==-1) return choose(g,i,false);
+  }
+  choose('predicted',-1,false);
+}
+
+// Build this table from frozen results only. Live edit and cutoff changes are
+// reflected separately in the field and pooled counts below the review tools.
+// Only an explicit change of starting weights alters the sample's training history.
+const modelLibraryUI=(()=>{
+  const dialog=$("models-dialog"),select=$("models-select"),open=$("models-open");
+  const saveName=$("models-save-name"),renameName=$("models-rename-name");
+  const mode="filament",fileInput=$("models-file");
+  const entry=id=>state.model_library.find(m=>m.id===id);
+  const inputName=value=>value==="denoised"?"Denoised":"Original";
+  const size=value=>Number(value.toFixed(2))+" Å";
+  let busy=false,stale=false,visit=0;
+  const available=()=>Array.isArray(state.model_library)&&state.methods?.includes("yolo");
+  const blocked=()=>locked()||!!draft||!!following||!!lengthPreview;
+  const input=()=>state.input||"raw";
+  const width=()=>state.diameter;
+  const canSave=()=>state.can_save_model&&!state.pending&&!!state.key;
+  const fitText=()=>canSave()?
+    [state.sample||state.title,inputName(input()),size(width()),state.trained_count+(state.trained_count===1?" trace":" traces")].join(" · "):
+    "Accept at least one trace on field 1 and fit YOLO before saving.";
+  const note=model=>"Your labels, input and filament width stay in place. "+
+    (model?"Preview the saved model, then fit on field 1 to fine-tune it and enable batch runs.":
+      "The untrained guide returns until you fit YOLO on field 1.");
+  const read=()=>request();
+  const saveArgs=name=>({name,model_id:state.key});
+  const write=(action,args)=>sync({action,...args});
+  function status(text="",error=false){
+    put("models-status",text);
+    $("models-status").dataset.error=String(error);
+  }
+  function buttons(){
+    const model=entry(select.value),disabled=busy||stale;
+    select.disabled=disabled;
+    $("models-close").disabled=busy;
+    saveName.disabled=disabled||!canSave();
+    $("models-save").disabled=saveName.disabled||!saveName.value.trim();
+    renameName.disabled=disabled||!model;
+    $("models-rename").disabled=renameName.disabled||!renameName.value.trim()||renameName.value.trim()===model?.name;
+    $("models-use").disabled=disabled||select.value===(state.start_model||"");
+    $("models-import").disabled=fileInput.disabled=disabled;
+    $("models-export").disabled=disabled||!model;
+    $("models-export").title=model?"Download “"+model.name+"”":"Select a saved model to export it.";
+  }
+  function details(){
+    const model=entry(select.value),warnings=[];
+    $("models-rename-form").hidden=!model;
+    renameName.value=model?.name||"";
+    put("models-source",model?[model.source,inputName(model.input),size(model.diameter_A)].join(" · "):
+      (state.model_library.length?"Original YOLO starting weights.":"Save a fit or import a model from another picker."));
+    if(model&&model.input!==input())warnings.push("This sample uses "+inputName(input()).toLowerCase()+" images.");
+    if(model&&size(model.diameter_A)!==size(width()))warnings.push("This sample uses "+size(width())+".");
+    if(warnings.length)warnings.push("Check the predictions on several images.");
+    $("models-warning").hidden=!warnings.length;
+    put("models-warning",warnings.join(" "));
+    put("models-note",note(model));
+    put("models-use",select.value===(state.start_model||"")?"Current starting weights":
+      model?"Use as starting weights":"Use YOLO default");
+    buttons();
+  }
+  function populate(id){
+    select.replaceChildren(new Option("YOLO default",""),...state.model_library.map(m=>new Option(m.name,m.id)));
+    select.value=entry(id)?id:"";
+    details();
+    render();
+  }
+  function render(){
+    $("models-bar").hidden=!available();
+    if(!available())return;
+    const active=state.start_model?(entry(state.start_model)?.name||"Unavailable model"):"YOLO default";
+    put("models-active",active);
+    $("models-active").title=active;
+    open.disabled=blocked();
+  }
+  open.onclick=async()=>{
+    if(!available()||blocked()||dialog.open)return;
+    const id=++visit;
+    saveName.value="";
+    put("models-fit",fitText());
+    stale=true;
+    populate(state.start_model);
+    status("Checking saved models…");
+    dialog.showModal();
+    try{
+      // Another open sample may have saved or renamed a model since this page loaded.
+      const latest=await read();
+      if(id!==visit||!dialog.open)return;
+      if(latest.version!==state.version||latest.sample!==state.sample||latest.busy)
+        throw new Error("This sample changed. Close Models and reload the page.");
+      state.model_library=latest.model_library;
+      stale=false;
+      populate(state.start_model);
+      status();
+      select.focus();
+    }catch(e){if(id===visit&&dialog.open)status(e.message,true);}
+  };
+  async function change(action){
+    const save=action==="save_model",start=action==="start_model";
+    if(busy||stale||blocked()||$(save?"models-save":start?"models-use":"models-rename").disabled)return;
+    const name=(save?saveName:renameName).value.trim();
+    const args=save?saveArgs(name):start?{model_id:select.value||null}:{model_id:select.value,name};
+    busy=true;buttons();status(start?"Changing starting weights…":"Saving…");
+    try{
+      await write(action,args);
+      if(start){dialog.close();return;}
+      if(save)saveName.value="";
+      populate(save?state.model_library.find(m=>m.name===name)?.id:args.model_id);
+      status(save?"Saved “"+name+"”. Starting weights are unchanged.":"Renamed to “"+name+"”.");
+    }catch(e){status(e.message,true);}
+    finally{busy=false;buttons();if(dialog.open)select.focus();}
+  }
+  function download(model,blob){
+    const safe=model.name.normalize("NFKC").replace(/[^\p{L}\p{N}._-]+/gu,"-").replace(/^[.-]+|[.-]+$/g,"");
+    const name=Array.from(safe).slice(0,48).join("")||model.id.slice(0,12);
+    const link=document.createElement("a");
+    link.download="live-picker-"+mode+"-"+name+".safetensors";
+    link.href=URL.createObjectURL(blob);
+    dialog.append(link);
+    link.click();
+    link.remove();
+    setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+  }
+  async function transfer(file){
+    const model=entry(select.value);
+    if(!dialog.open||busy||stale||blocked()||(!file&&!model))return;
+    if(file&&(!/\.safetensors$/i.test(file.name)||!file.size||file.size>16*1024*1024)){
+      status("Choose a Live Picker .safetensors file up to 16 MiB.",true);
+      return;
+    }
+    const context={mode,sample:state.sample||"",version:state.version};
+    busy=true;buttons();status(file?"Importing model…":"Preparing download…");
+    try{
+      const path=file?"import?"+new URLSearchParams(context):"export";
+      const response=await fetch("/api/models/"+path,{
+        method:"POST",headers:{"Content-Type":file?"application/octet-stream":"application/json"},
+        body:file||JSON.stringify({...context,model_id:model.id})
+      });
+      if(!response.ok){
+        const data=await response.json().catch(()=>null);
+        throw new Error(data?.error||"Model transfer failed (HTTP "+response.status+").");
+      }
+      if(file){
+        const data=await response.json();
+        state.model_library=data.model_library;
+        populate(data.model.id);
+        const name="“"+data.model.name+"”";
+        const message=data.duplicate?"These weights are already saved as "+name+".":
+          data.renamed?"Name in use. Imported as "+name+".":"Imported "+name+".";
+        status(message+" Starting weights are unchanged.");
+      }else{
+        if(response.headers.get("Content-Type")?.split(";")[0]!=="application/octet-stream")
+          throw new Error("Unexpected model download. Check the picker connection.");
+        download(model,await response.blob());
+        status("Download started for “"+model.name+"”.");
+      }
+    }catch(e){status(e.message,true);}
+    finally{busy=false;buttons();if(dialog.open)select.focus({preventScroll:true});}
+  }
+  $("models-export").onclick=()=>transfer(null);
+  $("models-import").onclick=()=>fileInput.click();
+  fileInput.onchange=()=>{
+    const file=fileInput.files[0];
+    fileInput.value="";
+    if(file)transfer(file);
+  };
+  select.onchange=()=>{status();details();};
+  saveName.oninput=renameName.oninput=buttons;
+  $("models-save-form").onsubmit=e=>{e.preventDefault();change("save_model");};
+  $("models-rename-form").onsubmit=e=>{e.preventDefault();change("rename_model");};
+  $("models-use").onclick=()=>change("start_model");
+  $("models-close").onclick=()=>dialog.close();
+  dialog.oncancel=e=>{if(busy)e.preventDefault();};
+  return render;
+})();
+
+function modelUI() {
+  const refs=hasRefs();
+  $('refs').checked=refs && ($('ref-legend').hidden || $('refs').checked);
+  $('ref-legend').hidden=$('agreement').hidden=!refs;
+  const refOption=$('group').querySelector('option[value="refs"]');
+  if (!refs) refOption?.remove();
+  else if (!refOption) $('group').add(new Option('Reference','refs'),1);
+  if (!refs && group==='refs') {group='predicted';index=-1;}
+  put('compare-title',state.join?.enabled ? (refs ? 'Joined traces vs Reference' : 'Joined traces') : (refs ? 'Model vs Reference' : 'Model output'));
+  put('guide',refs ? 'Reference may be incomplete. Counts compare predictions with Reference and exclude review labels.' :
+    'These counts use the fitted detector and cutoff. Production runs use the same model. Manual changes appear in the reviewed download.');
+  const order = Object.keys(methodNames);
+  presets=[...(state.benchmarks || [])].sort((a,b) =>
+    budget(a)-budget(b) || order.indexOf(methodOf(a))-order.indexOf(methodOf(b)));
+  const compare=presets.length>0;
+  const methods = state.methods || [...new Set(presets.map(methodOf))];
+  const choicesForFit = production() || methods.includes('yolo') ? ['yolo'] : compare ?
+    methods.filter(key=>presets.some(p=>methodOf(p)===key)) : methods;
+  $('refit-method').replaceChildren(...choicesForFit.map(key=>new Option(methodNames[key],key)));
+  $('refit-method').hidden=choicesForFit.length<2;
+  $('refit-method').value=refitMethod || state.refit_method || methodOf(state);
+  $('models').hidden=!compare;
+  $('method').hidden=!compare && !production();
+  const guide=production() && !state.trained_count && !savedPreview();
+  put('model-key',guide ? 'Guide' : $('method').hidden ? 'Model' : methodName(state));
+  if ($('method').hidden) return;
+  const active=presets.find(r=>r.id===state.model_id);
+  const n=state.trained_count ?? (active ? budget(active) : null);
+  const name=savedPreview() ? 'YOLO preview' : n===0 ? 'Untrained filter' : methodName(state)+
+    (Number.isFinite(n) ? ' · '+n+(n===1 ? ' trace' : ' traces') : '');
+  put('method',guide ? 'Guide · YOLO untrained' : 'Live · '+name);
+  if (!compare) return;
+  const choices=presets.map(r=>new Option(r.name,r.id));
+  if (!active) {
+    const custom=new Option((n===0 ? '' : 'Custom ')+name,state.model_id || 'custom');
+    custom.disabled=true;
+    choices.unshift(custom);
+  }
+  $('model').replaceChildren(...choices);
+  $('model').value=state.model_id || 'custom';
+  const identical=presets.every(r=>r.threshold===presets[0].threshold);
+  const count=state.fields.filter(f=>!f.training).length;
+  put('benchmark-note',count+' held-out field'+(count===1 ? '' : 's')+' · '+
+    (identical ? 'Fixed cutoff '+fmt(presets[0].threshold,2) : 'Fixed cutoff shown per preset'));
+  $('benchmark-rows').replaceChildren(...presets.map(r=>{
+    const row=document.createElement('tr'), th=document.createElement('th');
+    th.scope='row';
+    const select=document.createElement('button');
+    select.textContent=Number.isFinite(budget(r)) ? methodName(r)+' · '+budget(r) : r.name;
+    select.title='Show '+r.name+' on this micrograph';
+    select.onclick=()=>switchPreset(r.id);
+    th.append(select);
+    row.title=r.name+' · Cutoff '+fmt(r.threshold,2);
+    if (!identical) {
+      const cutoff=document.createElement('small');
+      cutoff.textContent='≥ '+fmt(r.threshold,2);
+      th.append(cutoff);
+    }
+    row.dataset.id=r.id;
+    if (r===active && r.threshold===state.threshold && !state.min_length_A && !state.join?.enabled) row.setAttribute('aria-current','true');
+    row.append(th);
+    const m=r.summary;
+    row.insertCell().textContent=pct(m?.coverage);
+    row.insertCell().textContent=pct(m?.support);
+    row.insertCell().textContent=pct(m?.f1);
+    row.insertCell().textContent=Number.isFinite(m?.recovered_traces) && Number.isFinite(m?.ref_traces)
+      ? m.recovered_traces+' / '+m.ref_traces : '—';
+    return row;
+  }));
+}
+const descriptions = [
+  ['Traces · model / Reference',r => r.pred_traces+' / '+r.ref_traces],
+  ['Segments · model / Reference',r => r.pred_segments+' / '+r.ref_segments],
+  ['Reference coverage',r => pct(r.coverage)],
+  ['Model support',r => pct(r.support)],
+  ['Length F1',r => pct(r.f1)],
+  ['Recovered traces',r => r.recovered_traces+' / '+r.ref_traces],
+  ['Matched segments',r => r.matched_segments],
+  ['Median offset',r => fmt(r.median_error_A,1,' Å')],
+  ['Median angle',r => fmt(r.median_angle_deg,1,'°')]
+];
+function metrics() {
+  put('field-number','Field '+(field+1));
+  const held=state.fields.filter(f=>!f.training);
+  if (!hasRefs()) {
+    const stats=[
+      ['Filament traces',f=>predictions(f).length],
+      ['Segments',f=>predictions(f).reduce((n,t)=>n+t.points.length,0)],
+      ['Length (µm)',f=>predictions(f).reduce((n,t)=>n+traceLength(t),0)/10000]
+    ];
+    if (state.join?.enabled) stats.push(['Bridges',bridgeCount]);
+    $('metrics').replaceChildren(...stats.map(([name,read],i)=>{
+      const row=document.createElement('tr'),th=document.createElement('th');
+      th.scope='row';th.textContent=name;row.append(th);
+      for (const list of [[current()],held]) {
+        const n=list.reduce((sum,f)=>sum+read(f),0);
+        row.insertCell().textContent=!list.length ? '—' : i===2 ? fmt(n,2) : n.toLocaleString();
+      }
+      return row;
+    }));
+    return;
+  }
+  const rows = descriptions.map(([name,value]) => {
+    const row = document.createElement('tr'), th = document.createElement('th');
+    th.scope='row';
+    th.textContent=name;
+    row.append(th);
+    for (const r of [current().metrics,state.summary]) row.insertCell().textContent = r ? value(r) : '—';
+    return row;
+  });
+  $('metrics').replaceChildren(...rows);
+  if (state.join?.enabled) {
+    const row=$('metrics').insertRow(),th=document.createElement('th');
+    th.scope='row';
+    th.textContent='Bridges';
+    row.append(th);
+    row.insertCell().textContent=bridgeCount(current());
+    row.insertCell().textContent=held.length ? held.reduce((n,f)=>n+bridgeCount(f),0) : '—';
+  }
+}
+
+function joinReadouts() {
+  const gap=+$('max-gap').value;
+  const widthText=gap+(gap===1?' width':' widths')+' · '+Math.round(gap*state.diameter)+' Å';
+  const stiffText=+$('stiffness').value+'×';
+  put('gap-value',widthText);
+  put('stiffness-value',stiffText);
+  $('max-gap').setAttribute('aria-valuetext',widthText);
+  $('stiffness').setAttribute('aria-valuetext',stiffText);
+}
+function joinCount() {
+  const n=bridgeCount(current());
+  put('join-count',n+(n===1?' bridge':' bridges'));
+  put('join-hint',n ? 'Click the count to inspect each gold bridge. Turn off to restore the original traces.' :
+    'No bridges visible on this image at the current settings.');
+  $('join-count').disabled=!n || !img || locked() || !!draft || !!lengthPreview;
+}
+function joinControls(disabled) {
+  const cfg=state.join;
+  $('join-controls').hidden=!cfg || methodOf(state)!=='yolo' || (state.trained_count===0 && !savedPreview());
+  if ($('join-controls').hidden) return;
+  for (const id of ['join','max-gap','stiffness']) $(id).disabled=disabled;
+  // Leave the submitted controls in place until the response arrives.
+  if (!sending) {
+    $('join').checked=cfg.enabled;
+    $('max-gap').value=cfg.max_gap;
+    $('stiffness').value=cfg.stiffness;
+    joinReadouts();
+  }
+  $('join-count').hidden=$('join-options').hidden=!cfg.enabled;
+  $('originals-label').hidden=!current().originals;
+  if (joinStatus) {
+    $('join-count').hidden=true;
+    put('join-hint',joinStatus);
+  } else if (cfg.enabled) joinCount();
+  else put('join-hint','Match smooth backbones across gaps without refitting YOLO.');
+}
+function applyJoin(e) {
+  if (locked() || draft || !state.join) return;
+  const key={join:'enabled','max-gap':'max_gap',stiffness:'stiffness'}[e.target.id];
+  const join={...state.join,[key]:key==='enabled' ? e.target.checked : e.target.valueAsNumber};
+  if (join[key]===state.join[key]) return controls();
+  joinStatus=join.enabled ? 'Checking gaps across all images…' : 'Restoring original traces…';
+  sync({action:'join',join});
+}
+
+// Keep at most one bank of predictions. A raised floor removes rows from the
+// server response, so reuse the least filtered response for the same detector.
+function rememberLengths() {
+  const key=JSON.stringify([state.key,state.model_id,state.threshold,state.join,
+    state.fields.map(f=>state.join?.enabled ? [f.uid,f.labels.filter(t=>t.kind==='junk')] : f.uid)]);
+  const min=state.min_length_A ?? 0;
+  if (lengthBank?.key!==key || min<=lengthBank.min)
+    lengthBank={key,min,fields:state.fields};
+}
+function lengthControls(disabled) {
+  const range=$('min-length'), input=$('min-length-A');
+  $('length-controls').hidden=!Number.isFinite(state.max_length_A);
+  input.disabled=range.disabled=disabled;
+  if (lengthPreview) return;
+  const min=state.min_length_A ?? 0;
+  range.max=Math.max(1,state.max_length_A || 0,min);
+  range.value=min;
+  input.value=min;
+  range.setAttribute('aria-valuetext',min+' Å');
+  $('compare').dataset.preview='false';
+  put('length-hint','Filters predictions and downloads. Labels stay saved.');
+}
+function previewMinimum(e) {
+  const value=e.target.valueAsNumber;
+  if (locked() || draft || !Number.isFinite(value) || value<0) return;
+  if (e.target===$('min-length')) $('min-length-A').value=value;
+  else $('min-length').value=value;
+  $('min-length').setAttribute('aria-valuetext',value+' Å');
+  lengthPreview=new Map(lengthBank.fields.map(f=>[f.uid,f.predicted.filter(t=>traceLength(t)>=value)]));
+  put('np',predictions(current()).length);
+  if (state.join?.enabled) joinCount();
+  const incomplete=value<lengthBank.min;
+  $('compare').dataset.preview=String(hasRefs() || incomplete);
+  if (!hasRefs()) metrics();
+  put('length-hint',incomplete ? 'Apply to load shorter traces.' :
+    'Preview · '+predictions(current()).length+' model traces on this image');
+  put('activity',e.target===$('min-length')?'Release to apply':'Enter to apply');
+  $('run-filaments').disabled=true;
+  $('export').removeAttribute('href');
+  $('export').setAttribute('aria-disabled','true');
+  paint();
+}
+function cancelMinimum() {
+  lengthPreview=null;
+  metrics(); controls();
+}
+function applyMinimum(e) {
+  if (locked() || draft) return;
+  const value=e.target.valueAsNumber;
+  if (!Number.isFinite(value) || value<0) {
+    cancelMinimum();
+    error('Enter a minimum length of zero or more in Å.');
+  } else if (value===(state.min_length_A ?? 0)) cancelMinimum();
+  else sync({action:'min_length',min_length_A:value});
+}
+
+function draftUI() {
+  const n=draft.points.length, trace=tool==='trace';
+  const bending=drag?.guide && drag.moved;
+  put('draft-title',following?.smooth ? 'Smoothing…' : draft.smoothed ? 'Smoothed preview' :
+    trace ? 'Follow filament' : tool==='move' ? 'Edit nodes' : 'Draw trace');
+  put('nodes',n+' node'+(n===1 ? '' : 's')+(n>1 ? ' · '+fmt(length(draft.points),0,' Å') : ''));
+  $('finish').disabled = sending || following || bending || hidden || n<2 || (trace && !draft.ready);
+  $('draft-kind').disabled = $('cancel').disabled = sending;
+  put('cancel',following?.bend ? 'Cancel bend' : 'Cancel');
+  put('finish',tool==='move' ? 'Save' : 'Finish');
+  if (following?.smooth || draft.smoothed) {
+    put('draft-help',following ? 'Keeping the endpoints fixed. Your original trace stays unchanged until you save.'
+      : 'Undo to compare with the original. Drag individual nodes to adjust the preview, then choose Save or Cancel.');
+    put('instruction',following ? 'Smoothing the selected trace… Escape cancels.'
+      : 'Smoothed preview · Undo to compare · Drag nodes to edit · Save to keep changes');
+    return;
+  }
+  put('draft-help',following ? (following.bend ? 'Following the filament through your guide point…' : 'Following the image between your two points…')
+    : bending ? 'Place the diamond on the filament. The two endpoints stay fixed.'
+    : trace && !draft.ready ? (n ? 'Click the other end to follow the image.'+(canBend() ? ' To guide a curve, press the other end and drag back to the middle.' : '') : 'Click the start, then the end. You can adjust the curve before saving.')
+    : (draft.guide ? 'Drag ◆ to refit the curve. Moving individual nodes switches to manual editing. ' : 'Drag a node to correct the path. ')+
+      'Shift-click a line to insert a node. Alt-click a node to remove it.');
+  put('instruction',following ? 'Finding a path… Escape cancels.'
+    : bending ? 'Release to fit through ◆ · Escape cancels this bend'
+    : trace && !draft.ready ? (n ? (canBend() ? 'Click the end, or press the end and drag to the middle to guide the curve.' : 'Click the end of the filament.') : 'Click the start of a filament.')
+    : draft.guide ? 'Drag ◆ to bend · Drag nodes to edit · Enter saves · Esc cancels · Space-drag to pan'
+    : (tool==='draw' ? 'Click to add nodes. ' : trace ? 'Preview only. ' : '')+
+      'Drag nodes to adjust · Enter saves · Escape cancels · Hold Space to pan');
+}
+function controls() {
+  const busy=locked(), block=sending || !!draft, chosen=selected(), mark=saved(chosen);
+  modelLibraryUI();
+  if (!sending) joinStatus='';
+  const pos=filtered.indexOf(field);
+  $('prev').disabled = block || pos<=0;
+  $('next').disabled = block || pos<0 || pos>=filtered.length-1;
+  $('field').disabled = $('search').disabled = block;
+  $('undo').disabled = sending || following || (draft ? !draft.undo.length : busy || !state.can_undo);
+  $('redo').disabled = sending || following || (draft ? !draft.redo.length : busy || !state.can_redo);
+  $('threshold').disabled = busy || !!draft;
+  lengthControls(busy || !!draft);
+  joinControls(busy || !!draft || !!lengthPreview);
+  $('model').disabled = $('refit-method').disabled = busy || !!draft;
+  for (const button of $('benchmark-rows').querySelectorAll('button')) button.disabled=busy || !!draft;
+  $('threshold').value = state.threshold;
+  put('value',fmt(state.threshold,2));
+  $('go-train').disabled=block;
+  $('go-train').hidden = current().training;
+  $('activity').dataset.busy=String(busy || !!following);
+  if (!busy) resetting=switching=false;
+  put('activity',joinStatus || (resetting ? 'Resetting…' : switching ? 'Loading model…' : sending ? 'Saving…' : following?.smooth ? 'Smoothing…' : following ? 'Tracing…' : state.busy ? 'Refitting…' : 'Revision '+state.version));
+  $('export').setAttribute('aria-disabled',String(block || busy || !!lengthPreview));
+  $('run-filaments').hidden=!production();
+  $('run-filaments').disabled=!canRun();
+  $('run-filaments').title=state.method!=='yolo' || !state.trained_count || state.pending ? 'Fit YOLO on field 1 before starting a run.' :
+    'Configure a run using the fitted '+methodName(state)+' at cutoff '+fmt(state.threshold,2)+
+    (state.join?.enabled ? ' with fragment joining' : '')+' and minimum length '+(state.min_length_A ?? 0)+' Å.';
+  if (block || busy || lengthPreview) $('export').removeAttribute('href');
+  else $('export').href=api+'/export';
+  for (const id of ['select','trace','draw','move','pan']) {
+    $(id).setAttribute('aria-pressed',String(tool===id));
+    $(id).disabled = !img || block || (id!=='select' && id!=='pan' && busy);
+  }
+  $('move').disabled ||= hidden || !chosen;
+  $('trace').title=canBend() ? 'Click both ends of a filament. Drag the middle diamond to adjust the curve (T)' : 'Follow a filament between two endpoints (T)';
+  $('smooth').hidden=state.smoothing!==true;
+  $('smooth').disabled=$('smooth').hidden || $('move').disabled || (mark || chosen).points.length<2;
+  $('locate').disabled = !img || !(draft ? draft.points.length : chosen);
+  $('hide').setAttribute('aria-pressed',String(hidden));
+  put('hide',hidden ? 'Show overlays' : 'Hide overlays');
+  $('selection').hidden = !!draft;
+  $('draft-controls').hidden = !draft;
+  $('instruction').dataset.draft=String(!!draft);
+  if (draft) {
+    draftUI();
+    if (hidden) put('instruction','Overlays hidden · Press H to resume editing.');
+  }
+  else put('instruction',hidden ? 'Overlays hidden · H restores the displayed traces.'
+    : tool==='pan' ? 'Drag to pan · Scroll to zoom · S returns to selection.'
+    : 'Click a line to select · Drag empty space to pan · Scroll to zoom · Trace follows two endpoints · H hides overlays');
+  $('group').value=group;
+  $('group').disabled = $('track').disabled = !!draft || sending;
+  $('back').disabled = $('forward').disabled = block || list().length<2;
+  $('track').replaceChildren(...list().map((t,i) => new Option((i+1)+' / '+list().length+
+    (t.kind ? ' · '+(t.kind==='keep'?'Kept':'Rejected') : ''),String(i))));
+  if (!chosen) {
+    $('track').prepend(new Option(list().length ? 'Choose…' : 'None',''));
+    $('track').value='';
+  } else $('track').value=String(index);
+  put('decision',!chosen ? '' : mark ? mark.kind==='keep' ? 'Accepted' : 'Rejected' : 'Unreviewed');
+  $('decision').style.color = colors[mark?.kind || 'selected'];
+  const measured=chosen ? traceLength(chosen) : null;
+  put('length',chosen ? Number(measured.toFixed(2))+' Å' : '—');
+  $('length').title=!chosen ? '' : measured+' Å'+(chosen.length_A!=null ?
+    ' · Includes one nominal spacing before the first centre.' : ' · Span between endpoint centres.');
+  put('centres',chosen ? chosen.points.length : '—');
+  put('score',fmt(chosen?.score,3));
+  $('accept').disabled = !canEdit() || !chosen || mark?.kind==='keep';
+  $('reject').disabled = !canEdit() || !chosen || mark?.kind==='junk';
+  $('remove').hidden = !mark;
+  $('remove').disabled = !canEdit();
+  const train = state.fields[0].labels;
+  const positive = train.filter(t => t.kind==='keep').length;
+  $('clear-training').hidden = !current().training || (!train.length && !state.round);
+  $('clear-training').disabled = busy || !!draft || !img;
+  put('round','Round '+state.round);
+  put('train-counts',positive+' accepted · '+(train.length-positive)+' rejected');
+  const changingMethod=$('refit-method').value && $('refit-method').value!==methodOf(state);
+  const issue=$('refit-method').value==='yolo' && state.yolo_fit_issue;
+  $('fit-issue').hidden=!issue;
+  put('fit-issue',issue || '');
+  $('refit').disabled = busy || !!draft || (!state.pending && !changingMethod) || !positive || !!issue;
+  put('refit',resetting ? 'Resetting…' : state.busy ? 'Refitting…' :
+    $('refit-method').value==='yolo' ? (changingMethod || savedPreview() ? 'Fit YOLO' : 'Refit YOLO') : 'Refit model');
+  if (savedPreview()) {
+    put('train-note','Saved model preview. '+(positive ? 'Choose Fit YOLO to fine-tune on field 1.' :
+      'Accept or draw a trace on field 1, then choose Fit YOLO.')+
+      (production() ? ' A local fit is required for batch runs.' : ''));
+  } else if (production()) {
+    const note=!positive ?
+      (current().training ? 'Choose Trace, click both ends, adjust the bend and choose Finish. Select Fit YOLO to train on your traces.' : 'Return to field 1 to trace a filament and fit YOLO.') :
+      state.busy ? 'Fitting the detector to field 1…' :
+      state.pending || !state.trained_count ? 'Fit the field 1 labels to update predictions before starting a run.' :
+      changingMethod ? 'Showing the saved '+methodName(state)+'. Fit YOLO on these labels to start a new run.' :
+      'Check the predictions and adjust the cutoff, then choose Run filaments.';
+    put('train-note',(current().training ? '' : 'Edits here affect the reviewed download only. ')+note);
+  } else if (changingMethod && $('refit-method').value==='yolo' && state.trained_count) {
+    put('train-note','This '+methodName(state)+' preset is for comparison only. Fit YOLO to use the field 1 labels.');
+  } else put('train-note',current().training && !train.length && !state.round
+    ? 'Untrained dark-line filter. Choose Trace and click both ends of a filament. Finish to save it, then refit.'
+    : (current().training ? 'Start from scratch resets the labels and model. Undo restores both. ' : 'Labels here are for export only. ')+
+      (!positive ? 'Accept or trace a filament on field 1 to train.' : changingMethod ? 'Refit uses the current field 1 labels.' :
+       state.pending ? 'Field 1 changes are ready to fit.' : 'Field 1 labels are up to date.'));
+  $('role').dataset.held=String(!current().training);
+  put('role',current().training ? 'Training' : 'Held out');
+  put('training','Field 1 · Training');
+  put('np',predictions(current()).length);
+  put('nr',current().refs.length);
+  put('nk',current().labels.filter(t => t.kind==='keep').length);
+  put('nj',current().labels.filter(t => t.kind==='junk').length);
+  put('calibration',fmt(state.psize,2,' Å/px')+(production()?' · Width ':' · Diameter ')+fmt(state.diameter,1,' Å')+
+    ' · Segment spacing '+fmt(state.spacing,1,' Å'));
+  if (production()) put('export-note',(state.input==='denoised'?'Denoised':'Original')+' · Only field 1 trains the detector.');
+  put('tolerance','Agreement requires a separation of at most '+fmt(state.diameter*.25,1,' Å')+
+    ' and a direction difference of at most 30° in either orientation. Held-out totals exclude field 1.');
+  put('title',state.title);
+  $('title').title=state.title;
+  ridgeUI();
+  canvas.style.cursor = space || tool==='pan' ? 'grab' : 'crosshair';
+  paint();
+}
+
+async function loadField(i,link=null) {
+  if (!state.fields[i] || draft || sending) return;
+  const ticket = ++loadId;
+  field=i;
+  img=drag=cursor=focusedBridge=null;
+  tool='select';
+  firstVisible();
+  options(); metrics(); controls(); fit();
+  $('loading').hidden=false;
+  try {
+    const url=new URL(current().image,location.href);
+    if (url.origin!==location.origin) throw new Error('Expected a local micrograph URL.');
+    const image=new Image();
+    image.src=url.href;
+    await image.decode();
+    if (ticket!==loadId) return;
+    if (image.naturalWidth!==state.width || image.naturalHeight!==state.height) throw new Error('Unexpected micrograph size.');
+    img=image;
+    $('loading').hidden=true;
+    const label=link?.get('label');
+    const target=label ? current().labels.findIndex(t=>t.id===label) : -1;
+    if (target>=0) {
+      choose('labels',target);
+      focusTrace();
+    } else if (link?.has('bridge')) focusBridge(Number(link.get('bridge'))-1);
+    controls();
+    if (target>=0 && link.get('preview')==='smooth') smoothTrace();
+    requestAnimationFrame(() => { window.filamentReady=true; });
+  } catch(e) {
+    if (ticket===loadId) { $('loading').hidden=true; error('Cannot display field '+(field+1)+'. '+e.message); }
+  }
+}
+function pollFit() {
+  clearTimeout(poll);
+  if (state?.busy) poll=setTimeout(() => sync(),800);
+}
+let ticket=0;
+async function sync(body,after) {
+  if (sending || (body && locked())) return;
+  const id=++ticket;
+  clearTimeout(poll);
+  if (body) { sending=true; controls(); }
+  error();
+  try {
+    const data=await request(body);
+    if (ticket!==id) return;
+    const first=!state;
+    const prior=state && selected();
+    if (first || body?.action==='model' || methodOf(state)!==methodOf(data) || state.model_id!==data.model_id) refitMethod=null;
+    state=data;
+    lengthPreview=null;
+    rememberLengths();
+    sending=false;
+    if (state.error) error(state.error);
+    modelUI();
+    if (first) {
+      loadDefocus(state.production?state.sample:null);
+      $('workspace').inert=false;
+      const link=new URLSearchParams(location.search);
+      $('benchmarks').open=link.get('compare')==='1';
+      const requested=Number(link.get('field'))-1;
+      loadField(state.fields[requested] ? requested : production() ? 0 : Math.min(1,state.fields.length-1),link);
+    } else {
+      // Prediction IDs are ranks within one fit and can be reused for an
+      // unrelated path after switching detectors. Keep the view in place and
+      // require a fresh selection if the old prediction has disappeared.
+      if (group==='predicted' && prior) {
+        index=list().findIndex(t => sameCentres(t.points,prior.points));
+      } else {
+        index=list().findIndex(t => t.id===prior?.id);
+        if (index<0 && (prior || !list().length)) firstVisible();
+      }
+      if (after) after();
+      options(); metrics(); controls();
+    }
+  } catch(e) {
+    if (ticket!==id) return;
+    const inLibrary=$('models-dialog').open;
+    if (!inLibrary) error(e.message);
+    if (body) sending=false;
+    if (state) { lengthPreview=null; modelUI(); metrics(); controls(); }
+    else $('loading').hidden=true;
+    if (inLibrary) throw e;
+  } finally {
+    if (ticket===id) pollFit();
+  }
+}
+
+// Source coordinates refer to pixel centres. Keep all hit targets in screen pixels.
+function viewport() {
+  const k=scale();
+  return [(width-state.width*k)/2+pan[0],(height-state.height*k)/2+pan[1]];
+}
+function imagePoint([x,y]) {
+  const [left,top]=viewport(), k=scale();
+  return [(x-left)/k-.5,(y-top)/k-.5];
+}
+const bounded = p => p.map((v,i) => +clamp(v,0,(i ? state.height : state.width)-1).toFixed(2));
+function boundPan() {
+  for (let i=0;i<2;i++) {
+    const margin=Math.max(0,((i ? state.height : state.width)*scale()-(i ? height : width))/2);
+    pan[i]=clamp(pan[i],-margin,margin);
+  }
+}
+function fit() { zoom=1; pan=[0,0]; paint(); }
+function magnify(factor,at=[width/2,height/2]) {
+  if (!img) return;
+  const old=zoom;
+  zoom=clamp(zoom*factor,1,20);
+  pan=pan.map((v,i) => {
+    const p=at[i]-(i ? height : width)/2;
+    return p+(v-p)*zoom/old;
+  });
+  boundPan(); paint();
+}
+function focusTrace() {
+  focusRegion(draft?.points || selected()?.points,1);
+}
+let focusedBridge;
+function focusBridge(position) {
+  const links=current().predicted.flatMap((t,i)=>(t.bridges||[]).map(points=>({points,i})));
+  if (!links.length) return;
+  const pos=position ?? (1+links.findIndex(b=>b.points===focusedBridge))%links.length;
+  const next=links[pos];
+  if (!next) return;
+  focusedBridge=next.points;
+  choose('predicted',next.i);
+  focusRegion(next.points,5);
+}
+function focusRegion(points,widths) {
+  if (!points?.length) return;
+  const xs=points.map(p=>p[0]), ys=points.map(p=>p[1]);
+  const lo=[Math.min(...xs),Math.min(...ys)], hi=[Math.max(...xs),Math.max(...ys)];
+  const margin=Math.max(20,widths*state.diameter/state.psize);
+  const k=Math.min(width/(hi[0]-lo[0]+2*margin),height/(hi[1]-lo[1]+2*margin));
+  zoom=clamp(k/(scale()/zoom),1,12);
+  pan=lo.map((v,i) => ((i ? state.height : state.width)-v-hi[i]-1)*scale()/2);
+  boundPan(); paint();
+}
+function paint() {
+  if (!drawing) { drawing=true; requestAnimationFrame(render); }
+}
+function wantsMap() {
+  return state.ridge && !hidden && ($('response').checked || $('direction').checked);
+}
+function mapIsCurrent(map) {
+  return map && map.version===state.version && map.field===field;
+}
+function makeMap(data) {
+  const {width:w,height:h,scale:s}=data;
+  if (!mapIsCurrent(data) || !Number.isInteger(s) || s<1 ||
+      w!==Math.ceil(state.width/s) || h!==Math.ceil(state.height/s)) {
+    throw new Error('The detector map does not match this field.');
+  }
+  const heat=atob(data.heat), angle=atob(data.angle);
+  if (heat.length!==w*h || angle.length!==w*h) throw new Error('Incomplete detector map.');
+  const layer=document.createElement('canvas'), ticks=new Path2D();
+  layer.width=w; layer.height=h;
+  const c=layer.getContext('2d'), image=c.createImageData(w,h);
+  const halfWidth=.5*state.diameter/state.psize;
+  const radius=Math.max(1,Math.round(halfWidth/s));
+  // Use a sparse set of local peaks for the axial glyphs. Break ties in
+  // scan order on plateaus in the clipped, byte-quantized display map.
+  pixels: for (let i=0;i<heat.length;i++) {
+    const v=heat.charCodeAt(i);
+    if (v<2) continue;
+    const u=(v-1)/254;
+    image.data[i*4]=255;
+    image.data[i*4+1]=45+184*u*u*u;
+    image.data[i*4+2]=6+43*u*u;
+    image.data[i*4+3]=250*u*u;
+    if (4*u<3.5) continue;
+    const x=i%w,y=Math.floor(i/w);
+    for (let iy=Math.max(0,y-radius);iy<=Math.min(h-1,y+radius);iy++) {
+      for (let ix=Math.max(0,x-radius);ix<=Math.min(w-1,x+radius);ix++) {
+        const j=iy*w+ix, a=heat.charCodeAt(j);
+        if (a>v || (a===v && j<i)) continue pixels;
+      }
+    }
+    const theta=angle.charCodeAt(i)*Math.PI/256;
+    const dx=halfWidth*Math.cos(theta), dy=halfWidth*Math.sin(theta);
+    ticks.moveTo(x*s-dx,y*s-dy);
+    ticks.lineTo(x*s+dx,y*s+dy);
+  }
+  c.putImageData(image,0,0);
+  return {version:data.version,field:data.field,s,layer,ticks};
+}
+async function ridgeUI() {
+  const show=wantsMap();
+  $('ridge-tools').hidden=!state.ridge;
+  $('ridge-info').hidden=!show || !!draft;
+  $('instruction').hidden=show && !draft;
+  $('heat-key').hidden=!$('response').checked;
+  $('angle-key').hidden=!$('direction').checked;
+  if (ridgeFetch && (!show || !mapIsCurrent(ridgeFetch) || locked())) {
+    ridgeFetch.controller.abort();
+    ridgeFetch=null;
+  }
+  if (!show || !img || ridgeFetch) return;
+  if (mapIsCurrent(ridgeMap)) {
+    put('ridge-status','Before linking and cutoff');
+    return;
+  }
+  if (locked()) { put('ridge-status','Waiting for the model…'); return; }
+  const job=ridgeFetch={version:state.version,field,controller:new AbortController()};
+  put('ridge-status','Loading detector map…');
+  try {
+    const data=await request(null,api+'/ridge?version='+job.version+'&field='+field,job.controller.signal);
+    if (job!==ridgeFetch || !mapIsCurrent(job)) return;
+    ridgeMap=makeMap(data);
+    put('ridge-status','Before linking and cutoff');
+    paint();
+  } catch(e) {
+    if (job===ridgeFetch) put('ridge-status',e.message+' Toggle off and on to retry.');
+  } finally {
+    if (job===ridgeFetch) ridgeFetch=null;
+  }
+}
+function drawMap(k) {
+  if (!wantsMap() || !mapIsCurrent(ridgeMap)) return;
+  const {layer,s,ticks}=ridgeMap;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(-.5,-.5,state.width,state.height);
+  ctx.clip();
+  // Both grids have their first sample at the centre of image pixel (0,0).
+  if ($('response').checked) {
+    ctx.imageSmoothingEnabled=true;
+    ctx.drawImage(layer,-s/2,-s/2,layer.width*s,layer.height*s);
+  }
+  if ($('direction').checked) {
+    ctx.lineWidth=3.5/k;ctx.strokeStyle='#09204ec9';ctx.stroke(ticks);
+    ctx.lineWidth=1.7/k;ctx.strokeStyle='#d7e7ff';ctx.stroke(ticks);
+  }
+  ctx.restore();
+}
+function render() {
+  drawing=false;
+  const handle=$('bend-handle');
+  handle.hidden=true;
+  ctx.setTransform(ratio,0,0,ratio,0,0);
+  ctx.fillStyle='#080f15'; ctx.fillRect(0,0,width,height);
+  put('zoom',zoom.toFixed(1)+'×');
+  if (!img) return;
+  const k=scale(), [left,top]=viewport();
+  ctx.save();
+  ctx.translate(left,top);
+  ctx.scale(k,k);
+  ctx.imageSmoothingEnabled=k<3;
+  ctx.drawImage(img,0,0);
+  ctx.translate(.5,.5);
+  ctx.lineJoin='round'; ctx.lineCap='round';
+  drawMap(k);
+  function line(points,color,w,dashed=false) {
+    if (points.length<2) return;
+    ctx.beginPath();
+    ctx.moveTo(...points[0]);
+    for (let i=1;i<points.length;i++) ctx.lineTo(...points[i]);
+    if (dashed) ctx.setLineDash([6/k,5/k]);
+    ctx.strokeStyle='#07131995'; ctx.lineWidth=(w+1.8)/k; ctx.stroke();
+    ctx.strokeStyle=color; ctx.lineWidth=w/k; ctx.stroke();
+    if (dashed) ctx.setLineDash([]);
+  }
+  function dots(points,color,radius,border='#06141d') {
+    ctx.beginPath();
+    for (const [x,y] of points) {
+      ctx.moveTo(x+radius/k,y);
+      ctx.arc(x,y,radius/k,0,2*Math.PI);
+    }
+    ctx.fillStyle=color; ctx.fill();
+    ctx.strokeStyle=border; ctx.lineWidth=1/k; ctx.stroke();
+  }
+  if (!hidden) {
+    if (state.join?.enabled && $('originals').checked) {
+      for (const t of current().originals || []) line(t.points,'#dde5edcc',1.4);
+    }
+    for (const g of groups) for (const t of g==='predicted' ? predictions(current()) : current()[g]) {
+      if (!visible(g,t)) continue;
+      if (draft?.smoothed && (t===selected() || (g==='labels' && t.id===draft.id))) continue;
+      const color=colors[layer(g,t)];
+      line(t.points,color,g==='labels' ? 2.4 : 1.6,g==='refs');
+      if ($('segments').checked || t.points.length===1) dots(t.points,color,clamp(k*state.spacing/state.psize*.3,1.4,2.35));
+      if (g==='predicted') for (const bridge of t.bridges || []) line(bridge,colors.bridge,2.6,true);
+    }
+    const t=selected();
+    if (!draft && t && visible(group,t) &&
+        (group!=='predicted' || !lengthPreview || predictions(current()).some(r=>r.id===t.id))) {
+      // Rings at both endpoints keep the selected trace's original colour visible.
+      for (const [x,y] of [t.points[0],t.points[t.points.length-1]]) {
+        ctx.beginPath();ctx.arc(x,y,6/k,0,2*Math.PI);
+        ctx.strokeStyle='#201e17';ctx.lineWidth=4/k;ctx.stroke();
+        ctx.strokeStyle=colors.selected;ctx.lineWidth=2.4/k;ctx.stroke();
+      }
+    }
+    if (draft) {
+      const p=draft.points;
+      const preview=drag?.moved && drag.guide || (!following?.smooth && following);
+      const guide=preview || (drag?.moved && drag.node>=0 ? null : draft.guide);
+      if (p.length && cursor && !drag && (tool==='draw' || (tool==='trace' && !draft.ready && !following))) {
+        line([p[p.length-1],cursor],colors.selected,1,true);
+      }
+      if (preview) {
+        const {start,end,bend}=preview;
+        if (bend) {
+          // The guide is a point on the curve at t=1/2.
+          const control=bend.map((x,i)=>2*x-(start[i]+end[i])/2);
+          ctx.beginPath();ctx.moveTo(...start);ctx.quadraticCurveTo(...control,...end);
+          if (following) ctx.setLineDash([6/k,4/k]);
+          ctx.lineWidth=4/k;ctx.strokeStyle='#071319b0';ctx.stroke();
+          ctx.lineWidth=2/k;ctx.strokeStyle=colors.selected;ctx.stroke();
+          ctx.setLineDash([]);
+        } else line([start,end],colors.selected,2,true);
+        dots([start,end],colors.selected,4.2);
+      } else {
+        line(p,colors.selected,2);
+        dots(p,colors.selected,clamp(k*state.spacing/state.psize*.34,1.5,3.5));
+      }
+      if (guide?.bend) {
+        const [x,y]=guide.bend;
+        handle.style.left=(left+(x+.5)*k)+'px';
+        handle.style.top=(top+(y+.5)*k)+'px';
+        handle.dataset.x=x;handle.dataset.y=y;
+        handle.dataset.active=String(!!preview);
+        handle.hidden=false;
+      }
+    }
+  }
+  ctx.restore();
+}
+new ResizeObserver(() => {
+  const rect=canvas.getBoundingClientRect();
+  const old=state ? scale() : 1;
+  width=Math.max(1,rect.width);height=Math.max(1,rect.height);
+  ratio=window.devicePixelRatio || 1;
+  canvas.width=Math.round(width*ratio);canvas.height=Math.round(height*ratio);
+  if (state) { pan=pan.map(p=>p*scale()/old); boundPan(); }
+  paint();
+}).observe(canvas);
+
+function nearestNode(points,p) {
+  let best=9/scale(), index=-1;
+  points.forEach((q,i) => {
+    const d=dist(p,q);
+    if (d<best) { index=i; best=d; }
+  });
+  return index;
+}
+function halfArc(points) {
+  let remaining=length(points)/(2*state.psize);
+  for (let i=1;i<points.length;i++) {
+    const a=points[i-1],b=points[i],segment=dist(a,b);
+    if (segment && segment>=remaining) return a.map((x,j)=>x+(b[j]-x)*remaining/segment);
+    remaining-=segment;
+  }
+  return points.at(-1);
+}
+function onHandle(p) {
+  return draft?.guide && !hidden && !following && dist(p,draft.guide.bend)*scale()<=10;
+}
+function nearestEdge(points,p) {
+  let best=Infinity, index=0;
+  for (let i=0;i<points.length;i++) {
+    const a=points[i], b=points[i+1] || a;
+    const dx=b[0]-a[0],dy=b[1]-a[1];
+    const t=clamp(((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(dx*dx+dy*dy || 1),0,1);
+    const d=Math.hypot(a[0]+t*dx-p[0],a[1]+t*dy-p[1]);
+    if (d<best) { best=d; index=i; }
+  }
+  return {distance:best*scale(),index};
+}
+function hit(p) {
+  let result=null, best=8;
+  for (const g of [group,...groups.filter(key=>key!==group)]) current()[g].forEach((t,i) => {
+    if (!visible(g,t)) return;
+    const d=nearestEdge(t.points,p).distance;
+    if (d<best) { best=d; result=[g,i]; }
+  });
+  return result;
+}
+
+function startTool(id) {
+  if (!img || draft || sending || $(id).disabled) return;
+  tool=id;
+  if (['draw','move','trace'].includes(id)) {
+    const source=id==='move' ? selected() : null;
+    const mark=saved(source);
+    draft={points:source ? (mark || source).points.slice() : [], id:mark?.id,
+           original:source && !mark ? source.id : undefined, undo:[], redo:[], ready:false, guide:null};
+    $('draft-kind').value=mark?.kind || 'keep';
+    hidden=false;
+    cursor=null;
+  }
+  controls();
+}
+function endTool() {
+  following?.controller.abort();
+  draft=drag=cursor=null;
+  following=null;
+  tool='select';
+  controls();
+}
+function snapshot() {
+  return {points:draft.points,ready:draft.ready,guide:draft.guide,smoothed:draft.smoothed};
+}
+function change(points,ready=draft.ready,guide=null,smoothed=false) {
+  draft.undo.push(snapshot());
+  draft.redo.length=0;
+  draft.points=points;
+  draft.ready=ready;
+  draft.guide=guide;
+  draft.smoothed=smoothed;
+  controls();
+}
+function historyAction(action) {
+  if (!state || $(action).disabled || drag) return;
+  if (!draft) return sync({action});
+  draft[action==='undo'?'redo':'undo'].push(snapshot());
+  Object.assign(draft,draft[action].pop());
+  controls();
+}
+function smoothTrace() {
+  if (state.smoothing!==true || $('smooth').disabled || !canEdit() || drag) return;
+  startTool('move');
+  if (draft && tool==='move') previewPath({field,points:draft.points,smooth:true});
+}
+function follow(end,bend=null) {
+  if (following || !draft || tool!=='trace') return;
+  const start=draft.guide?.start || draft.points[0];
+  const body={field,points:[start,end]};
+  if (bend) body.bend=bend;
+  return previewPath(body);
+}
+async function previewPath(body) {
+  const {points,bend,smooth}=body,start=points[0],end=points.at(-1);
+  const job={start,end,bend,smooth,controller:new AbortController()};
+  // The last successful path remains immutable until this preview succeeds.
+  following=job;
+  controls(); error();
+  try {
+    const data=await request(body,api+'/trace',job.controller.signal);
+    if (following!==job) return;
+    const p=data.points;
+    if (!Array.isArray(p) || p.length<2 || !p.every(q=>Array.isArray(q) && q.length===2 && q.every(Number.isFinite)))
+      throw new Error(data.error || 'No continuous path found.');
+    if (bend && !p.some(q=>dist(q,bend)<.01)) throw new Error('The fit missed the guide point.');
+    if (smooth && (dist(start,p[0])>.01 || dist(end,p.at(-1))>.01)) throw new Error('Smoothing changed the endpoints.');
+    following=null;
+    if (smooth) change(p,false,null,true);
+    else change(p,true,canBend() ? {start,end,bend:bend || halfArc(p)} : null);
+  } catch(e) {
+    if (following!==job) return;
+    following=null;
+    if (smooth) {
+      endTool();
+      error(e.message+' The original trace is unchanged.');
+      return;
+    }
+    error(e.message+(draft.ready ? ' Previous path restored. Drag the diamond to retry.' : ' Choose another endpoint or use Draw.'));
+    controls();
+  }
+}
+function save(kind,points,id,advance=false) {
+  const prior=group;
+  const next=advance && group!=='labels' && list().slice(index+1).concat(list().slice(0,index)).find(t => !saved(t));
+  const known=new Set(current().labels.map(t => t.id));
+  const payload={action:'label',field,points,kind};
+  if (id!=null) payload.id=id;
+  if (draft?.original) payload.original=draft.original;
+  sync(payload,() => {
+    if (draft) endTool();
+    if (next) {
+      const i=current()[prior].findIndex(t => t.id===next.id);
+      if (i>=0) return choose(prior,i);
+    }
+    const i=current().labels.findIndex(t => id!=null ? t.id===id : !known.has(t.id));
+    if (i>=0) choose('labels',i);
+  });
+}
+function decide(kind) {
+  const t=selected();
+  if (!canEdit() || !t || saved(t)?.kind===kind || drag) return;
+  save(kind,(saved(t) || t).points,saved(t)?.id,true);
+}
+function finish() {
+  if (!draft || $('finish').disabled || drag) return;
+  save($('draft-kind').value,draft.points,draft.id);
+}
+function clickPoint(p,e) {
+  if (!draft) {
+    const trace=hit(p);
+    if (trace) choose(...trace);
+    else index=-1;
+    controls();
+    return;
+  }
+  const points=draft.points;
+  const node=nearestNode(points,p);
+  if (e.altKey && node!==-1 && points.length>2) {
+    change(points.filter((_,i)=>i!==node));
+  } else if (e.shiftKey && points.length>=2) {
+    const edge=nearestEdge(points,p);
+    if (edge.distance<12 && node===-1) {
+      const updated=points.slice();
+      updated.splice(edge.index+1,0,p);
+      change(updated);
+    }
+  } else if (tool==='trace' && !draft.ready && points.length) {
+    if (dist(points[0],p)>1) follow(p);
+  } else if (node===-1 && (tool==='draw' || (tool==='trace' && !draft.ready))) {
+    change([...points,p]);
+  }
+}
+
+function screen(e) {
+  const r=canvas.getBoundingClientRect();
+  return [e.clientX-r.left,e.clientY-r.top];
+}
+canvas.onwheel = e => {
+  e.preventDefault();
+  if (!drag) magnify(Math.exp(-e.deltaY*(e.deltaMode ? .06 : .002)),screen(e));
+};
+canvas.onpointerdown = e => {
+  if (!img || drag || sending || e.button>1) return;
+  const origin=screen(e), p=imagePoint(origin);
+  const outside=p[0]<-.5 || p[1]<-.5 || p[0]>=state.width-.5 || p[1]>=state.height-.5;
+  const panOnly=space || e.button===1 || tool==='pan' || hidden || following || outside;
+  const edit=!panOnly && draft && !e.altKey && !e.shiftKey;
+  let guide=edit && onHandle(p) ? {...draft.guide} : null;
+  const node=edit && !guide ? nearestNode(draft.points,p) : -1;
+  if (edit && tool==='trace' && canBend() && !draft.ready && draft.points.length===1 && node<0 && dist(p,draft.points[0])>1) {
+    guide={start:draft.points[0],end:bounded(p)};
+  }
+  drag={id:e.pointerId,origin,pan,panOnly,node,guide,points:draft?.points,moved:false};
+  canvas.setPointerCapture(e.pointerId);
+  canvas.focus({preventScroll:true});
+};
+canvas.onpointermove = e => {
+  if (!img) return;
+  const point=screen(e);
+  cursor=bounded(imagePoint(point));
+  if (!drag) {
+    if (draft) {
+      canvas.style.cursor=space || (!e.altKey && !e.shiftKey && onHandle(cursor)) ? 'grab' : 'crosshair';
+      paint();
+    }
+    return;
+  }
+  if (drag.id!==e.pointerId) return;
+  if (!drag.moved && dist(point,drag.origin)>3) {
+    drag.moved=true;
+    if (drag.guide) draftUI();
+  }
+  if (!drag.moved) return;
+  if (drag.guide) {
+    canvas.style.cursor='grabbing';
+    drag.guide.bend=cursor;
+  } else if (drag.node>=0) {
+    draft.points=drag.points.slice();
+    draft.points[drag.node]=cursor;
+    draftUI();
+  } else {
+    canvas.style.cursor='grabbing';
+    pan=drag.pan.map((v,i) => v+point[i]-drag.origin[i]);
+    boundPan();
+  }
+  paint();
+};
+canvas.onpointerup = e => {
+  if (drag?.id!==e.pointerId) return;
+  const d=drag;
+  drag=null;
+  if (d.guide && (d.moved || dist(screen(e),d.origin)>3)) {
+    follow(d.guide.end,bounded(imagePoint(screen(e))));
+  } else if (d.moved && d.node>=0) {
+    const points=draft.points;
+    draft.points=d.points;
+    change(points);
+  } else if (!d.moved && !d.panOnly) clickPoint(bounded(imagePoint(screen(e))),e);
+  canvas.style.cursor=space || tool==='pan' ? 'grab' : 'crosshair';
+  paint();
+};
+canvas.onpointerleave = () => { cursor=null; paint(); };
+function cancelDrag() {
+  if (!drag) return;
+  if (drag.node>=0 && draft) draft.points=drag.points;
+  drag=cursor=null;
+  controls();
+}
+canvas.onpointercancel=canvas.onlostpointercapture=e => {
+  if (drag?.id===e.pointerId) cancelDrag();
+};
+
+for (const id of ['select','trace','move','draw','pan']) $(id).onclick=() => startTool(id);
+for (const id of ['undo','redo']) $(id).onclick=() => historyAction(id);
+for (const id of ['response','direction']) $(id).onchange=() => { hidden=false;controls(); };
+for (const id of ['predicted','refs','keep','junk','segments','originals']) $(id).onchange=() => {
+  if (!state) return;
+  if (id!=='segments') {
+    hidden=false;
+    if (!selected() || !visible(group,selected())) firstVisible();
+  }
+  controls();
+};
+$('hide').onclick=() => { if (state) { hidden=!hidden;controls(); } };
+for (const [id,action] of Object.entries({fit,in:()=>magnify(1.4),out:()=>magnify(1/1.4),locate:focusTrace})) {
+  $(id).onclick=() => { action();canvas.focus({preventScroll:true}); };
+}
+$('accept').onclick=() => decide('keep');
+$('reject').onclick=() => decide('junk');
+$('smooth').onclick=smoothTrace;
+$('remove').onclick=() => {
+  const t=saved(selected());
+  if (t && canEdit()) sync({action:'remove',field,id:t.id});
+};
+$('finish').onclick=finish;
+$('cancel').onclick=() => {
+  error();
+  if (following?.bend) {
+    following.controller.abort();
+    following=cursor=null;
+    controls();
+  } else endTool();
+};
+$('search').oninput=() => { if (state) { options();controls(); } };
+$('search').onkeydown=e => {
+  if (e.key==='Enter' && filtered.length) {
+    const exact=filtered.find(i=>String(i+1)===$('search').value.trim());
+    loadField(exact ?? filtered[0]);
+    canvas.focus({preventScroll:true});
+  }
+};
+$('field').onchange=e => { if (e.target.value!=='') loadField(+e.target.value); };
+function hop(step) {
+  const pos=filtered.indexOf(field);
+  if (pos>=0 && filtered[pos+step]!=null) loadField(filtered[pos+step]);
+}
+$('prev').onclick=() => hop(-1);
+$('next').onclick=() => hop(1);
+$('go-train').onclick=() => { $('search').value='';loadField(0); };
+$('clear-training').onclick=() => {
+  if (!locked() && !draft && !drag && current().training && (current().labels.length || state.round)) {
+    resetting=true;
+    sync({action:'clear_training'});
+  }
+};
+$('group').onchange=e => {
+  const g=e.target.value;
+  choose(g,current()[g].length ? 0 : -1);
+  controls();
+};
+$('track').onchange=e => {
+  if (e.target.value!=='') { choose(group,+e.target.value);controls(); }
+};
+function advance(step) {
+  if (!list().length || draft || sending) return;
+  choose(group,(index+step+list().length)%list().length);
+  controls();
+}
+$('back').onclick=() => advance(-1);
+$('forward').onclick=() => advance(1);
+function switchPreset(id) {
+  if (locked() || draft || drag || !presets.some(r=>r.id===id)) return modelUI();
+  switching=true;
+  sync({action:'model',id});
+}
+$('model').onchange=e => switchPreset(e.target.value);
+$('refit-method').onchange=e => { refitMethod=e.target.value; controls(); };
+$('run-filaments').onclick=()=>{
+  if (!canRun()) return;
+  location.assign('/?'+new URLSearchParams({run:'filament',sample:state.sample,version:state.version,
+    model_id:state.key,input:state.input,threshold:state.threshold,min_length_A:state.min_length_A ?? 0,
+    ...(state.join?.enabled ? {max_gap:state.join.max_gap,stiffness:state.join.stiffness} : {})}));
+};
+$('refit').onclick=() => sync(!$('refit-method').value ?
+  {action:'refit'} : {action:'refit',method:$('refit-method').value});
+$('threshold').oninput=e => { put('value',fmt(+e.target.value,2));put('activity','Release to apply'); };
+$('threshold').onchange=e => {
+  const threshold=+e.target.value;
+  if (state.threshold!==threshold) sync({action:'threshold',threshold});
+  else controls();
+};
+$('join').onchange=applyJoin;
+$('join-count').onclick=()=>{
+  focusBridge();
+  controls();
+};
+for (const id of ['max-gap','stiffness']) {
+  $(id).oninput=()=>{joinReadouts();put('activity','Release to apply');};
+  $(id).onchange=applyJoin;
+  $(id).onpointercancel=controls;
+  $(id).onblur=()=>{if (!locked()) controls();};
+}
+for (const id of ['min-length','min-length-A']) {
+  $(id).oninput=previewMinimum;
+  $(id).onchange=applyMinimum;
+  // Returning to the original value before leaving the input fires no change.
+  $(id).onblur=()=>{ if (lengthPreview && !locked()) cancelMinimum(); };
+  $(id).onkeydown=e=>{
+    if (e.key==='Escape') {e.preventDefault();cancelMinimum();}
+    if (e.key==='Enter') {e.preventDefault();applyMinimum(e);}
+  };
+}
+$('min-length').onpointercancel=cancelMinimum;
+$('reload').onclick=() => location.reload();
+const keys = {a:'accept',x:'reject',d:'draw',t:'trace',s:'select',m:'move',h:'hide',f:'locate',
+  '0':'fit','+':'in','=':'in','-':'out',arrowleft:'back',arrowright:'forward','[':'prev',']':'next'};
+document.addEventListener('keydown',e => {
+  if (!state || e.altKey || e.repeat || $('models-dialog').open || /INPUT|SELECT/.test(e.target.tagName)) return;
+  const key=e.key.toLowerCase();
+  if (e.ctrlKey || e.metaKey) {
+    if (key==='z') { e.preventDefault();historyAction(e.shiftKey?'redo':'undo'); }
+    return;
+  }
+  if (key===' ' && (e.target===canvas || e.target===document.body)) {
+    e.preventDefault();space=true;canvas.style.cursor='grab';return;
+  }
+  if (key==='escape' && draft) {
+    if (drag?.guide || drag?.node>=0) cancelDrag();
+    else $('cancel').click();
+  }
+  else if (key==='enter' && draft && !e.target.closest('button')) { e.preventDefault();finish(); }
+  else if (key==='backspace' && draft) { e.preventDefault();historyAction('undo'); }
+  else if (keys[key] && !drag) { e.preventDefault();$(keys[key]).click(); }
+});
+function releaseSpace() { space=false;canvas.style.cursor=tool==='pan'?'grab':'crosshair'; }
+document.addEventListener('keyup',e => { if (e.key===' ') releaseSpace(); });
+window.addEventListener('blur',()=>{releaseSpace();cancelDrag();});
+window.filamentReady=false;
+sync();
+})();
+</script>
+</body>
+</html>

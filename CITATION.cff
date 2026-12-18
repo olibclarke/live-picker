@@ -1,0 +1,15 @@
+cff-version: 1.2.0
+message: "Please cite Live Picker and include the release tag or commit you used."
+type: software
+title: "Live Picker"
+repository-code: "https://github.com/olibclarke/live-picker"
+version: "0.1.0"
+authors:
+  - name: "Live Picker contributors"
+abstract: "Interactive single-particle detection and filament tracing in cryo-EM micrographs with CryoSPARC and RELION integration."
+license: AGPL-3.0-only
+keywords:
+  - cryo-EM
+  - particle picking
+  - filament tracing
+  - YOLO

@@ -1,0 +1,3240 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>YOLO · Live picker</title>
+<style>
+:root {
+  color-scheme:dark;
+  --bg:#08111e; --panel:#111f30; --surface:#192d43; --input:#0a1625;
+  --ink:#eef6ff; --muted:#afc3d8; --line:#324961; --control-line:#435c77;
+  --accent:#b9d9eb; --on-accent:#0b2746; --accent-hover:#d5ecfa; --soft:#213f5d;
+  --hover:#243f5a; --active-line:#729bc0; --inset:#152941;
+  accent-color:var(--accent);
+  --amber:#ffcd82; --picks:#69edff; --positive:#93efa6; --negative:#ff9ca9;
+  --selected:#ffe15c; --blue:#99c5ff;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);padding:clamp(5px,1vw,15px);
+  font:14px/1.38 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+main{margin:auto;max-width:1960px;height:calc(100dvh - clamp(10px,2vw,30px));min-height:665px;
+  display:flex;flex-direction:column;overflow:hidden;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+h1,h2,p{margin:0}
+h1{font-size:18px;letter-spacing:-.45px}
+h2{font-size:14px}
+p,small,.sub,footer,summary,label{font-size:12px;color:var(--muted)}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+button,select,input{font:inherit;min-width:0;margin:0;accent-color:var(--accent)}
+button,select{background:var(--surface);color:var(--ink);border:1px solid var(--control-line);
+  min-height:32px;border-radius:7px;padding:5px 10px;font-size:13px;font-weight:520}
+button{touch-action:manipulation;white-space:nowrap}
+select{background:var(--input);text-overflow:ellipsis;padding-inline:7px}
+button:enabled,select:enabled,input:enabled,label,summary{cursor:pointer}
+button:enabled:hover,select:enabled:hover{background:var(--hover);border-color:var(--accent)}
+button[aria-pressed=true]{color:var(--accent);background:var(--soft);border-color:var(--active-line)}
+button:disabled,input:disabled,select:disabled{opacity:.47}
+button.primary{color:var(--on-accent);background:var(--accent);border-color:var(--accent);font-weight:650}
+button.primary:hover:enabled{background:var(--accent-hover)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[hidden]{display:none!important}
+.row,.pair,header,footer,.legend,label{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.pair{gap:0;flex-wrap:nowrap}
+.pair>*{border-radius:0}
+.pair>*+*{margin-left:-1px}
+.pair>*:first-child{border-radius:6px 0 0 6px}
+.pair>*:last-child{border-radius:0 6px 6px 0}
+.pair>*:hover,.pair>*:focus-visible,.pair>[aria-pressed=true]{z-index:1}
+.arrow{padding:2px 8px;min-width:30px;font-size:17px}
+.space{justify-content:space-between}
+.push{margin-left:auto}
+.fill{flex:1;min-width:0}
+.nowrap{flex-wrap:nowrap}
+.badge{color:var(--accent);background:var(--soft);border-radius:5px;padding:4px 8px;font-size:12px;font-weight:600}
+.warn{background:#423221;color:var(--amber)}
+.accent{color:var(--accent)}
+.gap{margin-top:8px}
+header{background:var(--surface);padding:11px 14px;gap:10px 16px;border-bottom:1px solid var(--line)}
+#brand{width:32px;height:32px;padding:4px;background:var(--accent);color:var(--on-accent);border-radius:8px}
+#sample{color:var(--accent);font-weight:650;max-width:min(280px,85vw)}
+#filament-mode{font-size:13px;white-space:nowrap}
+#run-yolo{white-space:nowrap}
+#pause-updates{font-size:12px;min-height:28px}
+#pause-updates[aria-pressed=true]{color:var(--amber);background:#423221;border-color:#946739}
+#status[data-paused=true]{color:var(--amber)}
+#yolo-feedback{margin-bottom:7px}
+#yolo-feedback p{padding:5px 7px;border-radius:5px}
+#yolo-current{background:var(--surface)}
+#input-group{gap:6px}
+#model-input,#image-source,#display-controls button{font-size:12px;min-height:28px;padding:4px 7px}
+#model-input{color:var(--accent)}
+#image-source{color:var(--ink)}
+#model-input:disabled,#image-source:disabled{opacity:1;background:transparent;border:0;padding-inline:1px;appearance:none}
+#display-controls{gap:6px 15px;border-block:1px solid var(--line);padding-block:6px}
+#display-controls label{gap:6px}
+#display-controls .pair{gap:0}
+#lowpass{width:56px;min-height:28px;font-size:12px;padding:4px 6px;text-align:center;appearance:textfield;
+  background:var(--input);border:1px solid var(--control-line);color:inherit;border-radius:6px}
+#lowpass::-webkit-inner-spin-button{appearance:none}
+#lowpass::placeholder{color:var(--muted)}
+#contrast{width:clamp(72px,8vw,135px)}
+#contrast-value{color:var(--ink);min-width:38px}
+#image-status{min-width:126px;text-align:right}
+#display-controls[data-pending=true] #image-status{color:var(--amber)}
+#display-controls[data-mismatch=true] #image-status{color:var(--blue)}
+#training{gap:8px;font-size:12px;background:var(--surface)}
+#training button{font-size:12px;padding:4px 7px;min-height:28px}
+#training .counts{gap:8px}
+#training #reset{background:transparent;border:0}
+#import-picks{color:var(--accent)}
+#status{font-size:12px;color:var(--accent)}
+#status[data-scoring=true]{color:var(--amber)}
+#reset,#remove{color:var(--negative)}
+#alert{padding:8px 15px;background:#442732;color:#ffcbda}
+#message{flex:1;overflow-wrap:anywhere}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) clamp(350px,28vw,444px);flex:1;min-height:0}
+.viewer{display:flex;flex-direction:column;gap:9px;padding:11px;min-height:0;min-width:0}
+#micrograph-info{display:flex;align-items:baseline;gap:12px;font-size:12px;color:var(--muted);min-width:0}
+#micrograph-defocus{color:var(--accent);font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}
+#micrograph-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:text;min-width:0}
+#field{flex:1;min-width:120px}
+#field-index-control{gap:5px}
+#field-index{width:8ch;min-height:32px;padding:4px 6px;cursor:text;font-size:13px;color:var(--accent);
+  border:1px solid var(--control-line);border-radius:6px;background:var(--input);text-align:center}
+#field-index:invalid{color:var(--negative);border-color:var(--negative)}
+#next{font-size:12px;color:var(--accent);padding-inline:9px}
+#zoom{min-width:45px;text-align:center}
+#view{flex:1;min-height:0;position:relative;border:1px solid var(--line);border-radius:7px;overflow:hidden;background:#070d13}
+#canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair}
+#canvas:focus-visible{outline-offset:-3px}
+#loading{position:absolute;inset:0;display:grid;place-items:center;background:#08111ebf;color:var(--muted);pointer-events:none}
+#tools button{font-size:13px}
+#tool-slot{display:grid}
+#tool-slot>*{grid-area:1/1}
+#tool-slot[data-sizing=true] #tools{visibility:hidden}
+#diameter-controls,#diameter-controls label,#diameter-actions{gap:6px}
+#diameter-controls button,#diameter-actions button{font-size:12px;padding-inline:8px}
+#diameter{width:68px;min-height:32px;padding:4px 6px;cursor:text;font-size:13px;text-align:center;
+  border:1px solid var(--control-line);border-radius:6px;background:var(--input);color:var(--ink);appearance:textfield}
+#diameter::-webkit-inner-spin-button{appearance:none}
+#diameter[aria-invalid=true]{border-color:var(--negative);color:var(--negative)}
+#diameter:disabled{opacity:1;cursor:default;background:transparent}
+#diameter-hint{color:var(--accent)}
+#diameter-hint[data-invalid=true]{color:var(--negative)}
+#positive[aria-pressed=true],#accept{color:var(--positive);background:#183832;border-color:#37785b}
+#negative[aria-pressed=true],#reject{color:var(--negative);background:#392732;border-color:#754752}
+#threshold{width:clamp(95px,10vw,170px)}
+#cutoff{font-weight:650;color:var(--ink);width:32px;font-size:13px}
+.legend{gap:8px 14px;font-size:12px}
+.legend label{gap:5px}
+.legend input{accent-color:currentColor}
+.legend i{width:12px;height:12px;border:2px solid currentColor;border-radius:50%}
+.legend button{font-size:12px;min-height:28px;padding:4px 9px}
+#hint,#diameter-hint{min-height:17px;margin-top:-3px}
+#hint[data-tool=positive]{color:var(--positive)}
+#hint[data-tool=negative]{color:var(--negative)}
+aside{background:#132337;border-left:1px solid var(--line);overflow:auto;min-width:0}
+aside section{padding:12px 14px}
+aside section+section{border-top:1px solid var(--line)}
+#result-note{line-height:1.5}
+#result-title{font-weight:600}
+#timing{display:block;margin-top:8px;font-size:12px;color:var(--muted)}
+#range{font-size:12px;color:var(--muted);white-space:nowrap}
+#pages .arrow{min-width:26px;padding:3px}
+#source,#order{font-size:12px;flex:1 1 110px}
+#review-options{flex-wrap:nowrap;gap:5px}
+#gallery-display{padding:6px;display:grid;place-items:center;min-width:32px}
+#gallery-settings,#similar-bar{padding:7px 8px;border-radius:7px;background:var(--input);font-size:12px;gap:7px}
+#gallery-settings select,#similar-bar select,#similar-bar button,#tile-reset{font-size:12px;min-height:27px;padding:3px 5px}
+#tile-crop{width:100%;flex:1}
+#crop-width{color:var(--accent);min-width:36px}
+#similar-bar{background:var(--inset);border:1px solid #426589;flex-wrap:nowrap}
+#similar-image{width:44px;height:44px;border-radius:5px;display:block}
+#similar-title{display:block;color:var(--accent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#similar-bar label{gap:4px;margin-top:2px}
+#similar-bar select{max-width:100px}
+#similar-clear{background:transparent;border-color:transparent;color:var(--accent)}
+#find-similar,#remove{font-size:12px;min-height:27px;padding:3px 6px}
+#find-similar{color:var(--accent);border-color:var(--active-line)}
+#selection .row{gap:4px}
+#gallery[data-cc] .tile span{padding-inline:3px;left:3px;top:3px;font-size:10px}
+#gallery[data-compact] .tile span{font-size:10px;left:2px;top:2px;padding-inline:2px}
+#gallery .tile span[data-unadjusted]{border-bottom:2px dotted var(--amber)}
+#gallery{display:grid;grid-template-columns:repeat(var(--columns),minmax(0,1fr));gap:6px;margin-top:10px}
+.tile{position:relative;display:block;aspect-ratio:1;min-height:0;min-width:0;padding:0;border:0;border-radius:6px;overflow:hidden;background:#4c5a65}
+.tile canvas,#loupe canvas{width:100%;height:auto;display:block;aspect-ratio:1}
+.tile span{position:absolute;font:600 11px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  background:#08131ddb;padding:0 4px;color:white;border-radius:3px;top:4px;left:4px}
+.tile b{position:absolute;right:5px;bottom:5px;display:block;width:10px;height:10px;border-radius:50%;
+  border:1.5px solid #0c1721;background:var(--state)}
+.tile::after{content:"";position:absolute;inset:0;border-radius:6px;box-shadow:inset 0 0 0 1px #13233040}
+.tile:enabled:hover::after{box-shadow:inset 0 0 0 2px white}
+.tile[aria-current=true]::after{box-shadow:inset 0 0 0 3px var(--selected),inset 0 0 0 4px #563e1b}
+.tile[aria-pressed=true]::after{box-shadow:inset 0 0 0 3px var(--selected),inset 0 0 0 4px #563e1b}
+.tile[data-chosen] b{background:var(--selected);color:#382e10;border:1px solid #382e10;width:19px;height:19px;
+  display:grid;place-items:center;font-size:13px;line-height:1}
+.tile[data-chosen] b::before{content:"✓"}
+.tile[aria-pressed=true] span,.tile[aria-current=true] span{color:#3a2e11;background:var(--selected)}
+.tile[aria-current=true][aria-pressed=false]::after{box-shadow:inset 0 0 0 2px var(--blue)}
+.tile[aria-current=true][aria-pressed=false] span{background:var(--blue);color:#102b44}
+#empty{display:grid;gap:6px;background:var(--input);padding:15px;border-radius:8px}
+#empty strong{font-size:14px}
+#selection{display:grid;grid-template-columns:minmax(110px,1fr) minmax(145px,1.3fr);gap:13px;align-items:center;
+  border-top:1px solid var(--line);padding-top:10px;margin-top:11px}
+#loupe{position:relative;padding:0;border:0;overflow:hidden;border-radius:7px;cursor:crosshair}
+#loupe:disabled{cursor:default;opacity:1}
+#selection[data-paused=true]{opacity:.5}
+#name{color:var(--selected);font-size:14px}
+#selection p{margin-top:5px;overflow-wrap:anywhere}
+#actions{gap:6px;margin-top:10px}
+#actions button{flex:1;padding-inline:5px;min-height:38px;font-weight:600}
+kbd{font:500 10px/1.4 ui-monospace,monospace;border-radius:4px;padding:1px 4px;border:1px solid #ffffff32;color:#ffffffba;margin-left:3px}
+#details{display:grid;grid-template-columns:1fr 1.3fr;gap:5px 12px;margin-bottom:0;font-size:12px}
+dt{color:var(--muted)}
+dt,dd{margin:0;overflow-wrap:anywhere}
+dd{text-align:right}
+footer{padding:8px 14px;background:var(--surface);border-top:1px solid var(--line)}
+#welcome{margin:auto;width:min(390px,90%);text-align:center;padding:30px 12px}
+#welcome h2,#folder-dialog h2{font-size:18px;letter-spacing:-.25px}
+#welcome p,#folder-dialog p{font-size:13px;line-height:1.5}
+main[data-empty=true] :is(#training,#workspace,#detector,#input-group,#sample,header .push,footer){display:none}
+main[data-empty=true] #open-folder{margin-left:auto}
+dialog{background:var(--panel);color:var(--ink);padding:0;width:min(448px,95vw);max-height:93dvh;
+  border:1px solid var(--control-line);border-radius:12px}
+dialog::backdrop{background:#050b12bb;backdrop-filter:blur(3px)}
+#folder-form{padding:19px;display:grid;gap:15px}
+#folder-form label{display:grid;gap:5px;color:var(--ink);font-size:13px}
+#folder-form input{width:100%;min-height:34px;font-size:14px;cursor:text;background:var(--input);color:var(--ink);
+  border-radius:6px;padding:6px 8px;border:1px solid var(--control-line)}
+#folder-choice{background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:12px}
+#folder-name,#paired-name{display:block;overflow-wrap:anywhere}
+#folder-info{font-size:12px}
+#folder-size{display:grid;gap:9px;grid-template-columns:1fr 1fr}
+#folder-error{color:var(--negative)}
+#folder-close{font-size:17px;min-width:31px;padding:0}
+#pick-dialog{width:min(480px,96vw);padding:17px;overflow-wrap:anywhere}
+#pick-dialog[data-review=true]{width:min(908px,96vw)}
+#pick-dialog h2{font-size:17px;letter-spacing:-.25px}
+#pick-dialog p{font-size:13px;line-height:1.45}
+#pick-close{font-size:17px;min-width:31px;padding:0}
+#pick-setup{display:grid;gap:15px;margin-top:12px}
+#pick-setup label{display:grid;gap:5px;color:var(--ink);font-size:13px}
+#pick-job{width:100%;min-height:35px;cursor:text;font-size:14px;background:var(--input);color:var(--ink);
+  border-radius:6px;padding:6px 8px;border:1px solid var(--control-line)}
+#pick-problem{color:var(--negative);margin-top:10px}
+#pick-summary{margin-top:8px}
+#pick-filtered{margin-top:3px;font-size:12px!important}
+#pick-review{display:grid;grid-template-columns:minmax(0,1fr) clamp(200px,26vw,255px);gap:18px;
+  border-block:1px solid var(--line);margin:12px 0;padding:13px 0}
+#pick-review>div{min-width:0}
+#pick-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;margin-block:10px}
+#pick-grid .tile{width:100%}
+#pick-grid .tile[data-kept=false] canvas{opacity:.35}
+#pick-grid .tile[data-moved=true] span::after{content:" · ↗"}
+#pick-grid>div{position:relative}
+#pick-grid input{appearance:auto;position:absolute;z-index:1;top:5px;right:5px;width:17px;height:17px;
+  accent-color:var(--positive);box-shadow:0 0 0 1px #08131d99;border-radius:3px}
+#pick-image,#pick-output{max-width:100%}
+#pick-loupe{display:block;width:100%;padding:0;background:#4b5963;border:0;border-radius:7px;
+  overflow:hidden;cursor:crosshair;margin-block:10px}
+#pick-crop{display:block;width:100%;aspect-ratio:1}
+#pick-review .arrow{min-width:30px}
+#pick-review .sub{font-size:12px}
+#pick-toggle[aria-pressed=true]{color:var(--positive);background:#183832;border-color:#37785b}
+#pick-current{color:var(--selected);font-weight:650;font-size:13px}
+#pick-apply{min-width:134px}
+#pick-apply-row{gap:8px 12px}
+#pick-note{margin-top:8px;font-size:12px!important}
+@media(max-height:820px){
+  #pick-dialog[data-review=true]{width:min(800px,96vw);padding:12px}
+  #pick-review{grid-template-columns:minmax(0,1fr) 214px;gap:12px;padding:10px 0;margin:8px 0}
+}
+@media(max-width:680px){
+  #pick-dialog{padding:12px}
+  #pick-review{grid-template-columns:minmax(0,1fr);gap:12px}
+  #pick-image-row .pair{width:100%}
+  #pick-apply{flex:1}
+  #pick-image-row .pair button{flex:1}
+  #pick-grid{gap:4px}
+  #pick-grid input{top:2px;right:2px;width:15px;height:15px}
+  #pick-grid .tile span{font-size:10px;left:2px;top:2px;padding:0 2px}
+  #pick-review #pick-detail{display:grid;grid-template-columns:minmax(105px,1fr) minmax(135px,1fr);gap:6px 12px;align-items:center}
+  #pick-loupe{grid-column:1;grid-row:1/4;margin:0}
+  #pick-detail .gap{margin-top:0}
+  #pick-detail>.pair{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
+  #pick-detail .pair button{margin:0;border-radius:6px}
+  #pick-keys{display:none}
+}
+@media(max-height:920px){
+  aside section{padding:9px 12px}
+  .gap{margin-top:6px}
+  #gallery{gap:5px;margin-top:7px}
+  #selection{padding-top:7px;margin-top:8px;grid-template-columns:116px 1fr}
+  #actions button{min-height:34px}
+  header,#training{padding-block:7px}
+}
+@media(max-width:1220px){
+  header,#training{padding-inline:10px;gap:8px 10px}
+  #brand{display:none}
+  .viewer{padding:8px;gap:7px}
+  .legend{gap:8px}
+  #tools button{padding-inline:7px}
+  #display-controls{gap:6px 9px}
+}
+@media(max-width:880px){
+  main{height:auto;min-height:0}
+  .layout{display:block}
+  #view{height:clamp(310px,58dvh,650px);flex:none}
+  aside{border-left:0;border-top:1px solid var(--line);overflow:visible}
+  #selection{grid-template-columns:minmax(105px,150px) minmax(134px,1fr)}
+  .push{margin-left:0}
+  #training .counts{gap:10px}
+  #tools button{font-size:12px}
+}
+#models-bar{width:100%;display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px}
+#models-active{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--accent)}
+#models-open{font-size:12px;min-height:28px;padding:4px 8px}
+#models-dialog{background:var(--panel);color:var(--ink);padding:18px;width:min(460px,95vw);max-height:93dvh;
+  border:1px solid var(--control-line);border-radius:12px;overflow-wrap:anywhere;overflow:auto}
+#models-dialog::backdrop{background:#050b12bb;backdrop-filter:blur(3px)}
+#models-dialog h2{font-size:17px;letter-spacing:-.25px}
+#models-dialog p{font-size:13px;line-height:1.45;color:var(--muted)}
+#models-dialog label{font-size:13px;font-weight:600;color:var(--ink)}
+#models-dialog section{display:grid;gap:8px;grid-template-columns:minmax(0,1fr);margin-top:14px}
+#models-dialog section+section{padding-top:14px;border-top:1px solid var(--line)}
+#models-dialog form{display:flex;gap:8px}
+#models-dialog input{min-width:0;flex:1;background:var(--input);border:1px solid var(--control-line);border-radius:6px;
+  padding:6px 8px;color:var(--ink);font:inherit;cursor:text}
+#models-close{font-size:17px;min-width:31px;padding:0}
+#models-dialog #models-warning{color:var(--amber)}
+#models-dialog #models-status{color:var(--accent);margin-top:10px}
+#models-dialog #models-status:empty{display:none}
+#models-dialog #models-status[data-error=true]{color:#ff9ca9}
+#models-use{margin-top:4px;white-space:normal}
+#models-transfer button{flex:1 1 128px}
+#species-open{font-size:12px;min-height:28px;padding:4px 8px}
+#species-strip{flex-wrap:nowrap;gap:8px}
+#species-list{display:flex;gap:6px;overflow-x:auto;min-width:0;padding:3px;margin:-3px}
+#species-list>div{display:flex;border:1px solid var(--line);border-radius:7px;align-items:center;
+  flex:none;background:var(--input)}
+#species-list>div[data-active]{border-color:var(--species);background:var(--surface)}
+#species-list label{padding:7px 3px 7px 8px}
+#species-list input{accent-color:var(--species)}
+#species-list button{display:flex;align-items:center;gap:6px;padding:4px 8px 4px 5px;
+  min-height:28px;background:transparent;border:0;font-size:13px;color:var(--species)}
+#species-list button:hover span,#species-list button[aria-pressed=true] span{text-decoration:underline;text-underline-offset:3px}
+#species-list span{max-width:16ch;text-overflow:ellipsis;overflow:hidden}
+#species-list small{color:var(--muted);font-size:11px}
+#species-solo{min-height:28px;padding:4px 8px;font-size:12px}
+#species-strip .sub{white-space:nowrap}
+#exclusive-controls{width:100%;font-size:12px;padding-top:8px;border-top:1px solid var(--line)}
+#exclusive-controls label{gap:5px;color:var(--ink)}
+#exclusive-controls label:has(#species-exclusive:checked){color:var(--accent)}
+#min-score-gap{width:85px}
+#score-gap-value{min-width:28px}
+#score-gap-note{width:100%;line-height:1.42}
+#score-gap-count{color:var(--accent)}
+#review-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
+#empty-title,#species-dialog{overflow-wrap:anywhere}
+#species-dialog{padding:17px;width:min(485px,96vw);overflow:auto}
+#species-dialog h2{font-size:17px;letter-spacing:-.25px}
+#species-dialog p{font-size:13px;line-height:1.45}
+#species-close{font-size:17px;min-width:31px;padding:0}
+#species-dialog .species-row{display:grid;grid-template-columns:15px minmax(0,1fr) 105px;gap:8px;align-items:center}
+#species-dialog .sub{margin-top:16px}
+#species-rows{display:grid;gap:7px;margin:6px 0 10px}
+#species-rows i{border:2px solid var(--species);border-radius:50%;width:14px;height:14px}
+#species-rows input{min-width:0;cursor:text;background:var(--input);border:1px solid var(--control-line);
+  border-radius:6px;padding:7px 8px;color:var(--ink)}
+#species-description{border-top:1px solid var(--line);padding-top:13px;margin-top:14px}
+#species-error{color:var(--negative)}
+#species-actions{margin-top:16px}
+#move-species{font-size:12px;min-height:27px;padding:3px 6px;width:100%}
+@media(max-width:500px){
+  #species-strip .sub{display:none}
+  #species-dialog .species-row{grid-template-columns:14px minmax(0,1fr) 90px}
+}
+.source-links{font-size:12px}.source-links a{white-space:nowrap;color:inherit;text-decoration:underline;text-underline-offset:3px}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="row nowrap">
+    <svg id="brand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+      <circle cx="12" cy="12" r="7"/><path d="M12 1v6m0 10v6M1 12h6m10 0h6"/><circle cx="12" cy="12" r="1" fill="currentColor"/>
+    </svg>
+    <h1>Live picker</h1>
+  </div>
+  <select id="sample" aria-label="Sample" disabled></select>
+  <button id="open-folder" hidden>Open folder…</button>
+  <a id="filament-mode" target="_blank" rel="noopener noreferrer" hidden>Filaments ↗</a>
+  <div class="row nowrap">
+    <span id="detector" class="badge">YOLO</span>
+    <button id="species-open" aria-haspopup="dialog" aria-controls="species-dialog" title="Train one YOLO model to distinguish multiple species" hidden>Species…</button>
+    <button id="pause-updates" aria-pressed="false" hidden>Pause updates</button>
+  </div>
+  <label id="input-group" title="YOLO input. Changing this rescans the image and keeps your labels." hidden>
+    Model input <select id="model-input" aria-label="Model input"></select>
+  </label>
+  <div class="row push">
+    <div class="pair"><button id="undo" title="Undo edit (Z)" disabled>↶ Undo</button><button id="redo" title="Redo edit (Shift+Z)" disabled>↷ Redo</button></div>
+    <button id="export" title="Save all labels and this field’s model picks above the cutoff as JSON" disabled>Export JSON</button>
+    <button id="run-yolo" class="primary" hidden disabled>Run YOLO…</button>
+    <a id="home" href="/" hidden>Home</a>
+  </div>
+</header>
+<section id="welcome" hidden>
+  <h2>Open micrographs</h2>
+  <p class="gap">Choose a local folder to label particle centres and train YOLO.</p>
+  <button class="gap primary" id="welcome-open">Open folder…</button><p class="gap"><span class="source-links">© Live Picker contributors · No warranty · <a href="/license" target="_blank" rel="noopener">AGPL-3.0</a> · <a href="/source.zip" download="live-picker-source.zip">Download source</a></span></p>
+</section>
+<div class="row" id="alert" role="alert" hidden>
+  <span id="message"></span><button id="reload">Reload</button><button id="dismiss" aria-label="Dismiss">×</button>
+</div>
+<div id="workspace" class="layout" inert>
+  <section class="viewer" aria-label="Micrograph">
+    <div class="row">
+      <button id="prev" class="arrow" aria-label="Previous micrograph" title="Previous micrograph">‹</button>
+      <select id="field" aria-label="Micrograph"></select>
+      <label id="field-index-control" hidden><span id="field-index-name"></span>
+        <input id="field-index" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" enterkeyhint="go">
+      </label>
+      <span id="field-role" class="badge"></span>
+      <button id="next">Next image ›</button>
+      <div class="row nowrap"><button id="focus" title="Focus on selected particle (F)">Focus</button>
+        <button id="out" class="arrow" aria-label="Zoom out">−</button><span id="zoom" class="sub">1.0×</span>
+        <button id="in" class="arrow" aria-label="Zoom in">+</button><button id="fit" title="Show the entire image (0)">Fit</button></div>
+    </div>
+    <div id="micrograph-info" hidden>
+      <span id="micrograph-defocus" hidden></span><span id="micrograph-name"></span>
+    </div>
+    <div id="species-strip" class="row" hidden>
+      <span class="sub">Active species</span>
+      <div id="species-list" role="group" aria-label="Choose a species to label, review and threshold"></div>
+      <button class="push" id="species-solo" aria-pressed="false" title="Show only the active species on the micrograph">Solo</button>
+    </div>
+    <div class="row space">
+      <div id="tool-slot">
+        <div class="pair" id="tools" role="group" aria-label="Micrograph tool">
+          <button id="inspect" aria-pressed="true" title="Shift-click a suggestion to toggle it. Shift-click empty space to add a centre.">Inspect</button>
+          <button id="positive" aria-pressed="false" title="Click to add particle centres (P)">+ Add centres</button>
+          <button id="negative" aria-pressed="false" title="Click false positives to label them as negatives (N)">× Reject picks</button>
+        </div>
+        <div class="row nowrap" id="diameter-actions" hidden>
+          <button class="primary" id="apply-diameter" title="Update YOLO using the saved labels (Enter)">Apply diameter</button>
+          <button id="cancel-diameter" title="Discard the preview (Esc)">Cancel</button>
+          <button id="default-diameter">Initial size</button>
+        </div>
+      </div>
+      <div class="row nowrap" id="diameter-controls" hidden>
+        <label>Diameter <input id="diameter" aria-label="Particle diameter in ångströms" aria-describedby="diameter-hint" type="number" inputmode="decimal" step="any"> Å</label>
+        <button id="measure" aria-pressed="false" title="Drag across a particle to preview its diameter or restore the initial size">Measure</button>
+      </div>
+      <label title="Minimum model score for displayed peaks and JSON export">Cutoff
+        <input id="threshold" type="range" min="0" max="1" step=".01" value=".40"><output id="cutoff" for="threshold">0.40</output>
+      </label>
+    </div>
+    <p id="hint" role="status"></p>
+    <p id="diameter-hint" role="status" hidden></p>
+    <div id="display-controls" class="row" hidden>
+      <label title="Applies to the micrograph, gallery and enlarged crop. Model input is separate.">View
+        <select id="image-source" aria-label="Display source"></select>
+      </label>
+      <div class="row nowrap">
+        <label title="Type a resolution in ångströms. Higher values smooth more. Clear the value to switch off.">
+          Low-pass <input id="lowpass" aria-label="Low-pass in ångströms" type="number" inputmode="decimal" step="any" placeholder="Off"> Å
+        </label>
+        <button id="lowpass-off" title="Disable the display low-pass filter">Off</button>
+      </div>
+      <label>Contrast <input id="contrast" type="range" min=".4" max="2.5" step=".05" value="1">
+        <output id="contrast-value" for="contrast">1.00×</output>
+      </label>
+      <button id="display-reset" title="Restore this view’s default low-pass filter and automatic contrast">Auto</button>
+      <span class="sub push" id="image-status" role="status"></span>
+    </div>
+    <div id="view">
+      <canvas id="canvas" tabindex="0" aria-label="Micrograph and centres" aria-describedby="hint diameter-hint"></canvas>
+      <span id="loading">Opening micrograph…</span>
+    </div>
+    <div class="legend">
+      <label style="color:var(--picks)"><input id="show-picks" type="checkbox" checked><i></i><span id="pick-caption">Suggestions</span> <b id="np">0</b></label>
+      <label style="color:var(--positive)"><input id="show-positive" type="checkbox" checked><i></i>Centres <b id="na">0</b></label>
+      <label style="color:var(--negative)"><input id="show-negative" type="checkbox" checked>× Rejected <b id="nx">0</b><span id="field-strokes" hidden></span></label>
+      <button class="push" id="hide" aria-pressed="false">Hide overlays</button>
+    </div>
+  </section>
+  <aside>
+    <section id="training" class="row">
+      <div class="row counts" title="Labels across all training images">
+        <b id="label-heading">All labels</b>
+        <span style="color:var(--positive)"><b id="n-positive">0</b> <span id="centre-unit">centres</span></span>
+        <span style="color:var(--negative)"><b id="n-negative">0</b> rejected <span id="n-strokes" hidden></span></span>
+      </div>
+      <div class="row push">
+        <button id="import-picks" hidden>Import picks…</button>
+        <button id="example" class="primary" disabled>Add example</button>
+        <button id="reset" title="Clear all training labels for this target. Undo restores them." disabled>Clear</button>
+      </div>
+      <div id="models-bar" hidden>
+        <span>Starting weights</span><b id="models-active"></b>
+        <button id="models-open" aria-haspopup="dialog" aria-controls="models-dialog">Models…</button>
+      </div>
+      <div id="exclusive-controls" class="row space" hidden>
+        <label title="Show only the highest-scoring species near each centre. Applies to all species.">
+          <input id="species-exclusive" type="checkbox" aria-controls="gap-setting score-gap-note">Exclusive species
+        </label>
+        <label id="gap-setting" class="nowrap" hidden>Min. gap
+          <input id="min-score-gap" type="range" min="0" max="1" step=".01" value=".05"
+            aria-label="Minimum species score gap" aria-describedby="score-gap-note">
+          <output id="score-gap-value" for="min-score-gap">0.05</output>
+        </label>
+        <p id="score-gap-note" hidden>Each pick must beat the strongest nearby competitor by at least this gap. Hidden species and scores below their cutoffs still compete. Ties are excluded. <span id="score-gap-count"></span></p>
+      </div>
+    </section>
+    <section id="review">
+      <div id="yolo-feedback" hidden>
+        <p id="yolo-progress" class="warn" role="status" hidden>
+          <span id="yolo-phase"></span> · <span id="yolo-elapsed" aria-hidden="true"></span>
+        </p>
+        <p id="yolo-current" hidden></p>
+      </div>
+      <div class="row space nowrap">
+        <h2 id="review-title">Review</h2><div class="row nowrap"><span id="range" class="sub" title="Arrow keys move the preview. Shift+← or Shift+→ crosses a page edge. Space toggles a suggestion."></span>
+        <div id="pages" class="pair">
+          <button id="page-prev" class="arrow" aria-label="First page" title="First page">«</button><button id="back" class="arrow" aria-label="Previous page" title="Previous page (Page Up or Shift+← at the left edge)">‹</button>
+          <button id="forward" class="arrow" aria-label="Next page" title="Next page (Page Down or Shift+→ at the right edge)">›</button><button id="page-next" class="arrow" aria-label="Last page" title="Last page">»</button>
+        </div></div>
+      </div>
+      <div class="row gap" id="review-options">
+        <select id="source" aria-label="Gallery source"></select>
+        <select id="order" aria-label="Suggestion order" aria-describedby="rank-note">
+          <option value="best">YOLO only</option>
+          <option value="combined" id="rank-combined" disabled>Combined score</option>
+          <option value="uncertain">Near cutoff</option><option value="diverse">Diverse crops</option>
+        </select>
+        <button id="gallery-display" aria-label="Gallery display" aria-expanded="false" aria-controls="gallery-settings" title="Tile size and crop width">
+          <svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <rect x="1" y="1" width="6.5" height="6.5" rx="1.2"/><rect x="10.5" y="1" width="6.5" height="6.5" rx="1.2"/>
+            <rect x="1" y="10.5" width="6.5" height="6.5" rx="1.2"/><rect x="10.5" y="10.5" width="6.5" height="6.5" rx="1.2"/>
+          </svg>
+        </button>
+      </div>
+      <p class="gap" id="rank-note" hidden></p>
+      <div class="gap" id="gallery-settings" hidden>
+        <div class="row space">
+          <label>Tiles <select id="tile-size">
+            <option value="3">Large · 3 × 2</option><option value="4" selected>Default · 4 × 2</option>
+            <option value="5">Small · 5 × 3</option><option value="6">Compact · 6 × 4</option>
+          </select></label>
+          <label><input type="checkbox" id="tile-scores" checked>Scores</label>
+          <button id="tile-reset">Reset</button>
+        </div>
+        <label class="gap" title="Display width in particle diameters. Search and training use the original pixels.">Crop width
+          <input id="tile-crop" type="range" min="1" max="3" step=".1" value="1.7">
+          <output id="crop-width" for="tile-crop">1.7×</output>
+        </label>
+      </div>
+      <div class="row gap" id="similar-bar" hidden>
+        <canvas width="128" height="128" id="similar-image" aria-label="Pinned example"></canvas>
+        <div class="fill">
+          <strong id="similar-title"></strong>
+          <label title="Rotational cross-correlation on the unfiltered image. Higher values are more similar.">CC on
+            <select id="cc-source" aria-label="Similarity image source"></select>
+          </label>
+        </div>
+        <button id="similar-clear" title="Restore the previous suggestion order">Clear ×</button>
+      </div>
+      <div id="gallery"></div>
+      <div id="empty" hidden><strong id="empty-title"></strong><p id="empty-text"></p></div>
+      <div id="selection" hidden>
+        <button id="loupe" title="Click a new centre in this crop"><canvas id="crop" width="288" height="288" aria-label="Selected particle"></canvas></button>
+        <div>
+          <strong id="name" aria-live="polite"></strong>
+          <p id="score"></p>
+          <p id="xy"></p>
+          <p id="recenter-hint" class="accent">Click the crop to recenter</p>
+          <div class="row gap">
+            <button id="find-similar" title="Rank suggestions by rotational cross-correlation with this particle" aria-keyshortcuts="M">Find similar <kbd>M</kbd></button>
+            <button id="remove" hidden>Remove label</button>
+          </div>
+          <select id="move-species" class="gap" aria-label="Move this centre to another species" hidden></select>
+        </div>
+      </div>
+      <div id="actions" class="row">
+        <button id="accept" title="Accept as a positive centre"><span id="accept-label">✓ Accept</span> <kbd>A</kbd></button>
+        <button id="reject" title="Label as a negative"><span id="reject-label">× Reject</span> <kbd>X</kbd></button>
+        <button id="skip" title="Next suggestion, without adding a label">Skip <kbd>S</kbd></button>
+      </div>
+      <p id="review-note" class="gap"></p>
+    </section>
+    <section>
+      <h2 id="result-title">Field results</h2>
+      <p id="result-note" class="gap"></p>
+      <details class="gap" id="model-details"><summary>Model details</summary>
+        <p class="gap"><span class="accent" id="above"></span> above cutoff, including peaks near labels</p>
+        <span id="timing"></span><dl id="details"></dl>
+      </details>
+    </section>
+  </aside>
+</div>
+<footer class="row space"><span id="calibration"></span><span id="revision"></span>
+  <span id="status" role="status" aria-live="polite">Opening sample…</span>
+<span class="source-links">© Live Picker contributors · No warranty · <a href="/license" target="_blank" rel="noopener">AGPL-3.0</a> · <a href="/source.zip" download="live-picker-source.zip">Download source</a></span></footer>
+</main>
+<dialog id="species-dialog" aria-labelledby="species-title">
+  <form id="species-form">
+    <div class="row space">
+      <h2 id="species-title">Multispecies YOLO</h2>
+      <button type="button" id="species-close" aria-label="Close species settings">×</button>
+    </div>
+    <p class="gap">Train one detector on 2–8 species. Choose a species to label or review it. Each has its own diameter, cutoff and export.</p>
+    <div class="species-row sub"><span></span><span>Species name</span><span>Diameter (Å)</span></div>
+    <div id="species-rows"></div>
+    <div class="row space">
+      <button id="species-add" type="button">+ Add species</button>
+      <button id="species-remove" type="button">Remove last</button>
+    </div>
+    <p id="species-description"></p>
+    <p class="gap" id="species-warning" hidden></p>
+    <p class="gap" role="alert" id="species-error" hidden></p>
+    <div id="species-actions" class="row">
+      <button type="button" id="species-single">Use single species</button>
+      <button type="button" class="push" id="species-cancel">Cancel</button>
+      <button class="primary" id="species-apply">Enable joint YOLO</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="pick-dialog" aria-labelledby="pick-heading">
+  <div class="row space">
+    <h2 id="pick-heading">Import training picks</h2>
+    <button id="pick-close" aria-label="Cancel import">×</button>
+  </div>
+  <form id="pick-setup">
+    <p id="pick-context"></p>
+    <label id="pick-origin-row">Source
+      <select id="pick-origin"></select>
+    </label>
+    <label id="pick-job-row">Particle job
+      <input id="pick-job" autocomplete="off" spellcheck="false" placeholder="Job ID or CryoSPARC link">
+      <small>Enter J123 or specify an output such as J123:particles.</small>
+    </label>
+    <label id="pick-align-row">Centre positions
+      <select id="pick-align">
+        <option value="stored">Stored positions</option>
+        <option value="2D">Apply 2D alignment shifts</option>
+        <option value="3D">Apply 3D alignment shifts</option>
+      </select>
+      <small>Apply shifts only when the stored positions still need recentering.</small>
+    </label>
+    <label id="pick-output-row" hidden>Choose a particle output
+      <select id="pick-output"></select>
+    </label>
+    <p id="pick-saved-hint" hidden></p>
+    <div class="row space">
+      <button type="button" id="pick-cancel">Cancel</button>
+      <button type="submit" id="pick-preview" class="primary">Preview picks</button>
+    </div>
+  </form>
+  <div id="pick-results" hidden>
+    <p id="pick-summary"></p>
+    <p id="pick-filtered"></p>
+    <div id="pick-review">
+      <div>
+        <div class="row" id="pick-image-row">
+          <button id="pick-earlier" class="arrow" aria-label="Previous training image">‹</button>
+          <select class="fill" id="pick-image" aria-label="Training image"></select>
+          <button id="pick-later" class="arrow" aria-label="Next training image">›</button>
+          <div class="pair">
+            <button id="pick-keep-image" title="Include every pick on this image">Include image</button>
+            <button id="pick-skip-image" title="Skip every pick on this image">Skip image</button>
+          </div>
+        </div>
+        <div id="pick-grid"></div>
+        <div class="row space">
+          <span id="pick-page-info" class="sub" role="status"></span>
+          <div class="pair">
+            <button id="pick-page-prev">‹ Previous page</button>
+            <button id="pick-page-next">Next page ›</button>
+          </div>
+        </div>
+      </div>
+      <div id="pick-detail">
+        <div class="row space">
+          <span id="pick-current"></span>
+          <div class="pair">
+            <button id="pick-back" class="arrow" aria-label="Previous pick">‹</button>
+            <button id="pick-forward" class="arrow" aria-label="Next pick">›</button>
+          </div>
+        </div>
+        <button id="pick-loupe" title="Click a new centre" aria-label="Recenter selected pick">
+          <canvas id="pick-crop" width="400" height="400"></canvas>
+        </button>
+        <div class="pair">
+          <button id="pick-toggle" class="fill" aria-pressed="true">Included</button>
+          <button id="pick-restore">Reset centre</button>
+        </div>
+        <p class="gap sub">Click the enlarged crop to recenter and include. <span id="pick-keys">Use ← → to browse, <kbd>A</kbd> to include or <kbd>S</kbd> to skip.</span></p>
+      </div>
+    </div>
+    <div id="pick-apply-row" class="row">
+      <button id="pick-back-setup">Change source</button>
+      <div class="pair" id="pick-bulk">
+        <button id="pick-keep-all">Include all</button>
+        <button id="pick-skip-all">Skip all</button>
+      </div>
+      <button id="pick-apply" class="primary push"></button>
+    </div>
+    <p id="pick-note"></p>
+  </div>
+  <p id="pick-problem" role="alert" hidden></p>
+</dialog>
+<dialog id="folder-dialog" aria-labelledby="folder-heading">
+  <form id="folder-form">
+    <div class="row space"><h2 id="folder-heading">Open micrographs</h2>
+      <button type="button" id="folder-close" aria-label="Close dialog">×</button></div>
+    <p>Choose aligned originals on this Mac, one micrograph per MRC, MRCS, TIFF or NPY file. Diameter must span at least 8 pixels and less than half the shorter side.</p>
+    <div id="folder-choice" class="row nowrap">
+      <div class="fill"><strong id="folder-name">No folder selected</strong><p id="folder-info"></p></div>
+      <button id="choose-folder" type="button">Choose folder…</button>
+    </div>
+    <div id="pair-row" class="row nowrap" hidden>
+      <p class="fill" id="paired-name">Optional · same filenames and pixel grid</p>
+      <button id="choose-pair" type="button">Add denoised…</button>
+    </div>
+    <div id="folder-size">
+      <label>Particle diameter (Å)<input id="folder-diameter" type="number" inputmode="decimal" step="any" required placeholder="Enter diameter"></label>
+      <label>Pixel size (Å/px)<input id="folder-pixel" type="number" inputmode="decimal" step="any" placeholder="From header"></label>
+    </div>
+    <div>
+      <label>Training micrographs<input id="folder-training" type="number" min="1" step="1" value="1" required></label>
+      <p class="gap">The first micrographs are available for labeling. The rest are read-only test fields.</p>
+    </div>
+    <p id="folder-error" role="alert" hidden></p>
+    <div class="row"><button id="folder-cancel" type="button" class="push">Cancel</button>
+      <button id="import-folder" class="primary" type="submit" disabled>Open sample</button></div>
+  </form>
+</dialog>
+<dialog id="models-dialog" aria-labelledby="models-heading">
+  <div class="row space">
+    <h2 id="models-heading">Particle models</h2>
+    <button id="models-close" aria-label="Close models">×</button>
+  </div>
+  <section>
+    <label for="models-save-name">Save the current fit</label>
+    <p id="models-fit"></p>
+    <form id="models-save-form">
+      <input id="models-save-name" required maxlength="64" placeholder="New model name" autocomplete="off" aria-describedby="models-fit">
+      <button id="models-save" type="submit">Save model</button>
+    </form>
+  </section>
+  <section>
+    <label for="models-select">Starting weights for this sample</label>
+    <select id="models-select" aria-describedby="models-source models-warning models-note" autofocus></select>
+    <p id="models-source"></p>
+    <p id="models-warning" hidden></p>
+    <form id="models-rename-form" hidden>
+      <input id="models-rename-name" required maxlength="64" aria-label="New name for selected model" autocomplete="off">
+      <button id="models-rename" type="submit">Rename</button>
+    </form>
+    <p id="models-note"></p>
+    <button id="models-use" class="primary">Use as starting weights</button>
+  </section>
+  <section id="models-transfer">
+    <div class="row">
+      <button id="models-import" aria-describedby="models-sharing">Import model…</button>
+      <input id="models-file" type="file" accept=".safetensors" hidden>
+      <button id="models-export" aria-describedby="models-sharing">Export model</button>
+    </div>
+    <p id="models-sharing">The .safetensors file contains the selected model’s name, type, input, size and weights. It omits sample details, images, labels and credentials.</p>
+  </section>
+  <p id="models-status" role="status"></p>
+</dialog>
+<script>
+(() => {
+"use strict";
+const $=id=>document.getElementById(id);
+const put=(id,text)=>{if($(id).textContent!==String(text))$(id).textContent=text;};
+const press=(id,on)=>$(id).setAttribute("aria-pressed",String(on));
+const clamp=(n,a,b)=>Math.min(b,Math.max(a,n));
+const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const fmt=(n,places=1)=>Number.isFinite(n)?n.toFixed(places):"—";
+const plural=(n,text)=>n+" "+text+(n===1?"":"s");
+const option=(text,value)=>new Option(text,String(value));
+const canvas=$("canvas"),ctx=canvas.getContext("2d",{alpha:false});
+const palette=Object.fromEntries(["picks","positive","negative","selected","accent","amber","blue"].map(k=>
+  [k,getComputedStyle(document.documentElement).getPropertyValue("--"+k).trim()]));
+const engine="C";
+const tools=["inspect","positive","negative"],displayLimit=500;
+let columns=4,perPage=8,cropWidth=1.7;
+let similar=null,ccJob=null,ccTimer,ranking="yolo";
+$("gallery").style.setProperty("--columns",columns);
+const images=new Map(),scores=new Map(),descriptors=new Map(),skips=new Map();
+let catalog,state,field,img,threshold,tool="inspect",lastTrainingTool="inspect";
+let result=null,scorePending=null,scoreTimer,scoring=false,scoreFailed=false,changing=false;
+let pausedVersion=null,shiftBatch=null;
+const updatesPaused=()=>pausedVersion!==null;
+const savingShiftEdits=()=>!!shiftBatch?.queue.length;
+const pauseKey=()=>"live-picker.pause."+state.sample;
+let yoloClock,delayedScoreError;
+let batches={picks:[],positive:[],negative:[]},above=[],unreviewed=[],available=0,source="picks",index=-1;
+let hidden=false,drag=null,hover=null,zoom=1,pan=[0,0],width=1,height=1,dpr=1,painting=false,space=false;
+let emptyConfirm=false,scoreAnchor=null,sizing=null;
+const sourceNames={raw:"Original (raw)",denoised:"Denoised"};
+let modelInput,displaySource,settings,displayed,imageSeq=0,displayTimer;
+const selected=()=>batches[source][index];
+// The preview cursor moves independently of explicit choices. Null means normal
+// single-pick review. An empty set means the last choice was toggled off.
+let chosen=null;
+const pageStart=(i=index)=>Math.floor(Math.max(0,i)/perPage)*perPage;
+function clearSelection(){chosen=null;}
+// The model and score cache cover all classes. The cursor, labels and gallery
+// always address one class. Keep global mark and proposal indices for edits.
+const speciesColors=[palette.picks,"#ff9deb","#ffc07a","#95f392","#b9a9ff","#fe8d75","#d2ec69","#74aaff"];
+let activeSpecies=0,speciesCutoffs=[],visibleSpecies=[],solo=false;
+let exclusive=false,minScoreGap=.05,excludedByGap=0;
+const joint=()=>state?.species?.length>=2;
+const target=()=>joint()?state.species[activeSpecies]:null;
+const speciesArgs=()=>joint()?{species:activeSpecies}:{};
+const gapArgs=()=>joint()&&exclusive?{min_score_gap:minScoreGap}:{};
+const passesGap=p=>!exclusive||(p.score_gap>0&&p.score_gap>=minScoreGap);
+const isActive=p=>!joint()||(p.species??0)===activeSpecies;
+const diameterA=()=>target()?.diameter_A??state.diameter_A;
+const diameter=(id=activeSpecies)=>joint()?state.species[id].diameter_A/state.pixel:state.diameter;
+const colorFor=kind=>kind==="picks"&&joint()?speciesColors[activeSpecies]:palette[kind];
+const positives=()=>state.marks.filter(p=>isActive(p)&&p.kind==="positive").length;
+const hasDetector=()=>!!state.start_model||state.marks.some(p=>p.kind==="positive");
+// During ordinary refits old results are read-only. An explicit pause can
+// hold one completed revision for review, never for production or export.
+const matchesField=()=>!!result&&result.field===field.id&&
+  result.sample===state.sample&&(!modelInput||result.input===modelInput);
+const currentSuggestions=()=>matchesField()&&result.version===state.version;
+const reviewableSuggestions=()=>matchesField()&&(result.version===state.version||
+  (updatesPaused()&&result.version===pausedVersion));
+const awaitingSuggestions=()=>!updatesPaused()&&state.yolo_available&&!scoreFailed&&!currentSuggestions()&&hasDetector();
+const training=()=>field.training===true;
+const brushEnabled=()=>Array.isArray(state.strokes);
+const brushRadius=()=>diameter()*.35;
+const fieldStrokes=(id=activeSpecies)=>state.strokes?.filter(s=>s.field===field.id&&(!joint()||(s.species??0)===id))||[];
+const cutoff=()=>threshold;
+const inImage=p=>p.x>=0&&p.y>=0&&p.x<field.width&&p.y<field.height;
+const scoreKey=(version=state.version,mode=ranking)=>JSON.stringify([state.sample,version,field.id,modelInput,mode]);
+const skipKey=()=>JSON.stringify([state.sample,field.id,modelInput,activeSpecies]);
+const query=params=>new URLSearchParams(params).toString();
+window.teachReady=false;
+// Store display preferences in this tab only. They never change a fit or set
+// the CryoSPARC export threshold without an explicit choice in Run YOLO.
+const speciesKey=()=>"live-picker.species."+state.sample;
+function rememberSpecies(){
+  if(!joint())return;
+  speciesCutoffs[activeSpecies]=threshold;
+  try{
+    sessionStorage.setItem(speciesKey(),JSON.stringify({activeSpecies,speciesCutoffs,visibleSpecies,solo,exclusive,minScoreGap}));
+  }catch{ /* Browser storage may be unavailable. */ }
+}
+function initSpecies(params=null){
+  if(!joint()){
+    activeSpecies=0;speciesCutoffs=[];visibleSpecies=[];solo=false;
+    exclusive=false;minScoreGap=.05;
+    $("species-list").replaceChildren();
+    return;
+  }
+  if(params){
+    let saved;
+    try{saved=JSON.parse(sessionStorage.getItem(speciesKey()));}catch{}
+    activeSpecies=params.has("species")?Number(params.get("species")):saved?.activeSpecies;
+    speciesCutoffs=Array.isArray(saved?.speciesCutoffs)?saved.speciesCutoffs:[];
+    visibleSpecies=Array.isArray(saved?.visibleSpecies)?saved.visibleSpecies:[];
+    solo=saved?.solo===true;
+    const gap=params.has("min_score_gap")?Number(params.get("min_score_gap")):saved?.minScoreGap;
+    minScoreGap=Number.isFinite(gap)&&gap>=0&&gap<=1?Math.round(gap*100)/100:.05;
+    exclusive=params.has("min_score_gap")||saved?.exclusive===true;
+  }
+  if(!Number.isInteger(activeSpecies)||!state.species[activeSpecies])activeSpecies=0;
+  speciesCutoffs=state.species.map((_,i)=>{
+    const t=speciesCutoffs[i];
+    return Number.isFinite(t)&&t>=.01&&t<=1?t:state.thresholds.C;
+  });
+  threshold=speciesCutoffs[activeSpecies];
+  visibleSpecies=state.species.map((_,i)=>visibleSpecies[i]!==false);
+  visibleSpecies[activeSpecies]=true;
+  const chips=state.species.map((s,i)=>{
+    const row=document.createElement("div"),label=document.createElement("label"),visible=document.createElement("input");
+    const button=document.createElement("button"),name=document.createElement("span"),value=document.createElement("small");
+    row.dataset.species=i;
+    row.style.setProperty("--species",speciesColors[i]);
+    visible.type="checkbox";
+    visible.setAttribute("aria-label","Show "+s.name+" on the micrograph");
+    visible.onchange=()=>{
+      visibleSpecies[i]=visible.checked;hidden=false;
+      rememberSpecies();controls();
+    };
+    label.append(visible);
+    button.append(name,value);name.textContent=s.name;
+    button.setAttribute("aria-label","Review "+s.name);
+    button.setAttribute("aria-keyshortcuts",String(i+1));
+    button.onclick=()=>switchSpecies(i);
+    row.append(label,button);
+    return row;
+  });
+  $("species-list").replaceChildren(...chips);
+}
+function speciesUI(){
+  const enabled=joint(),blocked=!!sizing||!!shiftBatch;
+  $("species-open").hidden=!Array.isArray(state.species);
+  $("species-open").disabled=blocked||changing;
+  $("species-strip").hidden=!enabled;
+  $("exclusive-controls").hidden=!enabled;
+  $("species-exclusive").checked=exclusive;
+  $("species-exclusive").disabled=$("min-score-gap").disabled=blocked;
+  $("gap-setting").hidden=$("score-gap-note").hidden=!exclusive;
+  $("min-score-gap").value=minScoreGap;
+  put("score-gap-value",fmt(minScoreGap,2));
+  put("score-gap-count",reviewableSuggestions()&&excludedByGap?
+    plural(excludedByGap,"suggestion")+" hidden above the cutoff.":"");
+  put("detector",enabled?"Joint YOLO":"YOLO");
+  const heading=enabled?"Review · "+target().name:"Review";
+  put("review-title",heading);
+  $("review-title").title=heading;
+  $("review-title").style.color=enabled?colorFor("picks"):"";
+  $("np").closest("label").style.color=colorFor("picks");
+  $("threshold").style.accentColor=enabled?colorFor("picks"):"";
+  put("label-heading",enabled?"Target labels":"All labels");
+  if(!enabled)return;
+  const counts=state.species.map(()=>0);
+  for(const p of state.marks)if(p.kind==="positive")counts[p.species??0]++;
+  $("species-solo").disabled=blocked;
+  press("species-solo",solo);
+  const strip=$("species-list");
+  let activeChip;
+  for(const [i,node] of Array.from(strip.children).entries()){
+    const s=state.species[i],active=i===activeSpecies,visible=node.querySelector("input"),button=node.querySelector("button");
+    if(active&&!node.hasAttribute("data-active"))activeChip=node;
+    node.toggleAttribute("data-active",active);
+    visible.disabled=blocked||solo;visible.checked=solo?active:visibleSpecies[i];
+    visible.parentNode.title=solo?"Turn off Solo to show multiple species":"Show "+s.name+" on the micrograph";
+    button.disabled=blocked;
+    button.setAttribute("aria-pressed",String(active));
+    button.title=s.name+" · "+plural(counts[i],"centre")+" · "+fmt(s.diameter_A)+" Å · Click or press "+(i+1)+" to label and review";
+    node.querySelector("small").textContent=fmt(active?threshold:speciesCutoffs[i],2);
+  }
+  if(activeChip){
+    const chip=activeChip.getBoundingClientRect(),area=strip.getBoundingClientRect();
+    if(chip.right>area.right||chip.left<area.left)strip.scrollLeft+=chip.left-area.left;
+  }
+}
+function switchSpecies(i){
+  if(!joint()||changing||sizing||drag||shiftBatch||!state.species[i])return;
+  visibleSpecies[i]=true;hidden=false;
+  if(i!==activeSpecies){
+    clearSimilar();descriptors.clear();
+    activeSpecies=i;threshold=speciesCutoffs[i];
+    source="picks";index=-1;scoreAnchor=hover=brushTip=null;
+    rebuild();
+  }
+  controls();rememberView();
+}
+$("species-solo").onclick=()=>{
+  solo=!solo;visibleSpecies[activeSpecies]=true;hidden=false;
+  rememberSpecies();controls();
+};
+$("species-exclusive").onchange=$("min-score-gap").oninput=()=>{
+  if(!joint()||changing||sizing||shiftBatch)return;
+  exclusive=$("species-exclusive").checked;
+  minScoreGap=$("min-score-gap").valueAsNumber;
+  rebuild(selected());controls();rememberView();
+};
+
+// Species order is the detector's class order. Only remove a trailing class
+// when it has no labels. Never let a rename silently reassign old labels.
+{
+  const dialog=$("species-dialog"),rows=$("species-rows");
+  const marked=i=>state.marks.some(p=>(p.species??0)===i)||state.strokes?.some(s=>(s.species??0)===i);
+  const problem=message=>{put("species-error",message);$("species-error").hidden=!message;};
+  function update(){
+    const n=rows.children.length;
+    $("species-add").disabled=n>=speciesColors.length;
+    $("species-remove").hidden=n===2;
+    $("species-remove").disabled=marked(n-1);
+    $("species-single").hidden=!joint();
+    $("species-single").disabled=!!state.species.slice(1).some((_,i)=>marked(i+1));
+    put("species-warning",n>2&&marked(n-1)?"Clear the last species’ labels before removing it.":
+      joint()&&$("species-single").disabled?"To return to one species, clear labels on all species except the first.":"");
+    $("species-warning").hidden=!$("species-warning").textContent;
+    problem("");
+  }
+  function add(name,size){
+    const i=rows.children.length;
+    const row=document.createElement("div"),dot=document.createElement("i");
+    const text=document.createElement("input"),width=document.createElement("input");
+    row.className="species-row";row.style.setProperty("--species",speciesColors[i]);
+    text.type="text";text.maxLength=40;text.required=true;text.value=name;text.autocomplete="off";
+    text.setAttribute("aria-label","Species "+(i+1)+" name");
+    width.type="number";width.step="any";width.required=true;width.min=state.minDiameter_A;width.max=state.maxDiameter_A;
+    width.value=size;
+    width.setAttribute("aria-label","Species "+(i+1)+" diameter in ångströms");
+    row.append(dot,text,width);rows.append(row);
+    return text;
+  }
+  $("species-open").onclick=()=>{
+    if(changing||sizing||drag||shiftBatch)return;
+    rows.replaceChildren();
+    if(joint())for(const s of state.species)add(s.name,s.diameter_A);
+    else for(const i of [1,2])add("Species "+i,state.diameter_A);
+    put("species-description",joint()?
+      "Each row keeps its labels when renamed. Use Move to species on a centre to reassign it.":
+      "Current labels stay with the first species. Joint YOLO starts from the default weights. Saved single-species models stay in your library.");
+    put("species-apply",joint()?"Save changes":"Enable joint YOLO");
+    update();dialog.showModal();rows.querySelector("input").select();
+  };
+  $("species-remove").onclick=()=>{rows.lastElementChild.remove();update();};
+  $("species-add").onclick=()=>{
+    const name=add("Species "+(rows.children.length+1),state.diameter_A);
+    update();name.select();
+  };
+  $("species-close").onclick=$("species-cancel").onclick=()=>dialog.close();
+  dialog.oncancel=e=>{if(changing)e.preventDefault();};
+  async function save(species){
+    if(changing)return;
+    if(JSON.stringify(species)===JSON.stringify(state.species))return dialog.close();
+    problem("");$("species-form").inert=true;
+    try{
+      await edit("species",{species});dialog.close();
+    }catch(e){problem(e.message);}
+    finally{$("species-form").inert=false;}
+  }
+  $("species-single").onclick=()=>save([]);
+  $("species-form").onsubmit=e=>{
+    e.preventDefault();
+    const list=[],names=new Set();
+    for(const row of rows.children){
+      const [text,width]=row.querySelectorAll("input"),name=text.value.trim();
+      if(!name||names.has(name.toLowerCase())){
+        problem("Give each species a distinct name.");text.select();return;
+      }
+      names.add(name.toLowerCase());list.push({name,diameter_A:width.valueAsNumber});
+    }
+    save(list);
+  };
+}
+function alertUser(message="",reload=true){
+  $("alert").hidden=!message;
+  $("reload").hidden=!reload;
+  put("message",message);
+}
+async function request(path,body){
+  const response=await fetch("/api/teach"+path,body?
+    {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{cache:"no-store"});
+  let data;
+  try{data=await response.json();}catch{throw new Error("Unexpected server reply ("+response.status+").");}
+  if(!response.ok||data.error)throw new Error(data.error||"Unable to update the picker.");
+  return data;
+}
+function lowpassValue(sample,value){
+  return value>0?clamp(+value,2*sample.pixel,Math.max(200,8*sample.pixel)):0;
+}
+function defaultDisplay(sample,key){
+  return {source:key,lowpass:lowpassValue(sample,sample.defaultLowpass?.[key]),contrast:1};
+}
+function imageFor(sample,mic,display=settings[displaySource]){
+  const key=query({sample,field:mic.id,...display});
+  if(images.has(key))return images.get(key);
+  const image=new Image();
+  image.src="/api/teach/image?"+key;
+  const pending=image.decode().then(()=>{
+    if(image.naturalWidth!==mic.width||image.naturalHeight!==mic.height)
+      throw new Error("The image dimensions do not match the field.");
+    return image;
+  }).catch(error=>{
+    if(images.get(key)===pending)images.delete(key);
+    throw error;
+  });
+  images.set(key,pending);
+  if(images.size>8)images.delete(images.keys().next().value);
+  return pending;
+}
+function displayUI(pending=false){
+  const group=$("display-controls"),choice=settings[displaySource];
+  group.hidden=$("input-group").hidden=!state.sources?.length;
+  group.dataset.pending=String(pending);
+  group.dataset.mismatch=String(displaySource!==modelInput);
+  if(group.hidden)return;
+  $("model-input").value=modelInput;$("image-source").value=displaySource;
+  $("lowpass").min=2*state.pixel;
+  $("lowpass").max=Math.max(200,8*state.pixel);
+  $("lowpass").value=choice.lowpass||"";
+  $("lowpass-off").disabled=!choice.lowpass;
+  $("contrast").value=choice.contrast;put("contrast-value",fmt(choice.contrast,2)+"×");
+  put("image-status",pending?"Updating image…":displaySource!==modelInput?
+    "Model uses "+(modelInput==="raw"?"raw":"denoised"):"Display only");
+}
+function showDisplay(choice,delay=0){
+  if(changing||!state||!choice)return;
+  const seq=++imageSeq;
+  clearTimeout(displayTimer);
+  displaySource=choice.source;
+  settings[displaySource]=choice;
+  displayUI(true);
+  // Each request owns an immutable copy of the rendering parameters. On
+  // completion update all three views together, with no change to the queue.
+  displayTimer=setTimeout(async()=>{
+    try{
+      const image=await imageFor(state.sample,field,choice);
+      if(seq!==imageSeq)return;
+      img=image;displayed=choice;descriptors.clear();
+      gallery();paint();
+    }catch(e){
+      if(seq!==imageSeq)return;
+      displaySource=displayed.source;
+      settings[displaySource]=displayed;
+      alertUser("Could not update the image. "+e.message,false);
+    }
+    displayUI();
+  },delay);
+}
+function lock(on,message="",keepCanvas=false){
+  changing=on;
+  // A slow save must not swallow the next click or interrupt a brush stroke.
+  $("workspace").inert=(on&&!keepCanvas)||!state;
+  for(const el of document.querySelectorAll("#workspace > aside,.viewer > :not(#view)"))
+    el.inert=on&&keepCanvas;
+  $("input-group").inert=on||!state;
+  $("sample").disabled=on||!catalog;
+  $("open-folder").disabled=$("welcome-open").disabled=on;
+  if(on){
+    for(const id of ["undo","redo","example","reset","export","run-yolo","pause-updates","species-open"])$(id).disabled=true;
+    put("status",message);
+    $("status").dataset.scoring="true";
+  }
+  $("loading").hidden=!!img;
+  if(!on&&state){
+    if(delayedScoreError){
+      // A failed edit leaves the original revision active. Successful edits
+      // call requery first, discarding errors from the superseded revision.
+      result=null;rebuild();scoreFailed=true;alertUser(delayedScoreError);delayedScoreError=null;
+    }
+    controls();
+  }
+}
+function showCatalog(data){
+  catalog=data;
+  $("home").hidden=!catalog.home;
+  $("open-folder").hidden=!catalog.folderPicker;
+  $("filament-mode").hidden=!catalog.filamentURL;
+  if(catalog.filamentURL){
+    $("filament-mode").href=catalog.filamentURL;
+    $("filament-mode").title="Open the filament picker in a separate tab";
+  }
+  $("sample").replaceChildren(...catalog.samples.map(s=>option(s.title,s.id)));
+  const empty=!catalog.samples.length&&catalog.folderPicker;
+  document.querySelector("main").dataset.empty=String(!!empty);
+  $("welcome").hidden=!empty;
+}
+function sampleTitle(){
+  const select=$("sample");
+  select.value=state.sample;
+  select.title=state.title;
+  if(state.diameterOrigin==="Folder setup"){
+    // The catalog records the original setup. Always show the active
+    // folder's current size, including after undo or a page reload.
+    select.selectedOptions[0].textContent=state.title;
+  }
+  document.title=state.title+" · YOLO · Live picker";
+}
+async function openSample(id){
+  if(changing)return;
+  lock(true,"Opening sample…");alertUser();
+  try{
+    if(!catalog)showCatalog(await request(""));
+    if(!catalog.samples.length){
+      if(catalog.folderPicker)return;
+      throw new Error("No samples are available.");
+    }
+    if(!catalog.samples.some(s=>s.id===id))id=catalog.samples[0].id;
+    const next=await request("/state?"+query({sample:id}));
+    const keys=next.sources?.length?next.sources:[];
+    const params=new URLSearchParams(location.search);
+    const restore=catalog.production && params.get("sample")===next.sample;
+    const uid=restore && params.get("uid");
+    const mic=uid ? next.fields.find(f=>f.uid===uid) :
+      next.fields.find(f=>f.id===next.initial_field)||next.fields.find(f=>f.training)||next.fields[0];
+    if(!mic)throw new Error("That micrograph UID is outside this sample. Open its original sample from Home.");
+    const initial=restore && keys.includes(params.get("input")) ? params.get("input") :
+      keys.includes(next.input)?next.input:keys[0];
+    const prefs=initial?Object.fromEntries(keys.map(k=>[k,defaultDisplay(next,k)])):{};
+    const image=await imageFor(next.sample,mic,prefs[initial]||{});
+    clearSimilar();
+    ranking=!next.species?.length&&restore&&params.get("ranking")==="combined"?"combined":"yolo";
+    $("order").value=ranking==="combined"?"combined":"best";
+    state=next;
+    shiftBatch=null;pausedVersion=null;
+    try{
+      if(state.yolo_available&&sessionStorage.getItem(pauseKey())==="1")pausedVersion=state.version;
+    }catch{ /* Private storage can be disabled. The in-page toggle still works. */ }
+    modelInput=displaySource=initial;settings=prefs;
+    for(const id of ["model-input","image-source"]){
+      $(id).replaceChildren(...keys.map(k=>option(sourceNames[k],k)));
+      $(id).disabled=keys.length<2;
+    }
+    $("cc-source").replaceChildren(...keys.map(k=>option(k==="raw"?"Original":"Denoised",k)));
+    $("cc-source").value=keys.includes("raw")?"raw":initial;
+    $("cc-source").disabled=keys.length<2;
+    threshold=state.thresholds?.C??.60;
+    initSpecies(params.get("sample")===next.sample?params:new URLSearchParams());
+    // Preserve the field and labels on old bookmarks, but never apply another model's cutoff.
+    const savedCutoff=params.get("cutoff");
+    if(restore && (!params.has("engine")||params.get("engine")===engine) &&
+       savedCutoff && Number(savedCutoff)>=(joint() ? .01 : 0) && Number(savedCutoff)<=1)
+      threshold=Math.round(Number(savedCutoff)*100)/100;
+    if(!state.yolo_available)alertUser(state.yolo_reason||"YOLO is unavailable on this server.",false);
+    scores.clear();skips.clear();
+    sampleTitle();
+    loadDefocus(catalog.production?state.sample:null);
+    activate(mic,image);
+    window.teachReady=true;
+  }catch(e){
+    if(state)$("sample").value=state.sample;
+    alertUser(e.message);put("status","Unable to open sample");
+  }finally{lock(false);}
+}
+const folderDialog=$("folder-dialog");
+let folder=null,paired=null,importing=false;
+function showPair(item=null){
+  paired=item;
+  $("pair-row").hidden=!folder;
+  put("paired-name",paired?"Denoised · "+item.name:"Optional · same filenames and pixel grid");
+  put("choose-pair",paired?"Remove":"Add denoised…");
+}
+function importStatus(active,message=""){
+  importing=active;
+  $("choose-pair").disabled=active;
+  for(const id of ["folder-close","folder-cancel","choose-folder","folder-training","folder-diameter","folder-pixel"])$(id).disabled=active;
+  $("import-folder").disabled=active||!folder;
+  put("import-folder",active?"Opening…":"Open sample");
+  put("folder-error",message);$("folder-error").hidden=!message;
+}
+function openFolder(){
+  if(changing||!catalog?.folderPicker)return;
+  folder=null;
+  showPair();
+  $("folder-form").reset();
+  put("folder-name","No folder selected");put("folder-info","");
+  $("folder-pixel").placeholder="From header";$("folder-pixel").required=false;
+  $("folder-training").removeAttribute("max");
+  importStatus(false);folderDialog.showModal();$("choose-folder").focus();
+}
+$("open-folder").onclick=$("welcome-open").onclick=openFolder;
+$("folder-close").onclick=$("folder-cancel").onclick=()=>folderDialog.close();
+folderDialog.oncancel=e=>{if(importing)e.preventDefault();};
+$("choose-folder").onclick=async()=>{
+  importStatus(true);
+  folder=null;
+  showPair();
+  put("folder-name","No folder selected");put("folder-info","");
+  try{
+    const item=await request("/folder",{op:"choose"});
+    if(item.cancelled){importStatus(false);return;}
+    folder=item;
+    showPair();
+    put("folder-name",item.name);
+    put("folder-info",plural(item.count,"micrograph")+(item.pixel?" · "+item.pixel+" Å/px":" · Pixel size required"));
+    $("folder-pixel").value="";
+    $("folder-pixel").placeholder=item.pixel?"Header · "+item.pixel:"Required";
+    $("folder-pixel").required=!item.pixel;
+    $("folder-training").max=item.count;
+    importStatus(false);$("folder-diameter").focus();
+  }catch(e){importStatus(false,e.message);}
+};
+$("choose-pair").onclick=async()=>{
+  if(!folder||importing)return;
+  if(paired){showPair();importStatus(false);return;}
+  importStatus(true);
+  try{
+    const next=await request("/folder",{op:"pair",token:folder.token});
+    if(!next.cancelled)showPair(next);
+    importStatus(false);
+  }catch(e){importStatus(false,e.message);}
+};
+$("folder-form").onsubmit=async e=>{
+  e.preventDefault();
+  if(!folder||importing)return;
+  const diameter=$("folder-diameter").valueAsNumber,pixel=$("folder-pixel").valueAsNumber;
+  const training=$("folder-training").valueAsNumber;
+  if(!(diameter>0))return importStatus(false,"Enter a positive diameter in ångströms.");
+  if(!(pixel>0)&&(!folder.pixel||$("folder-pixel").value))return importStatus(false,"Enter a positive pixel size.");
+  if(diameter/(pixel||folder.pixel)<8)return importStatus(false,"The diameter must span at least 8 pixels.");
+  const body={op:"open",token:folder.token,diameter,training};
+  if(paired)body.paired=paired.token;
+  if(pixel>0)body.pixel=pixel;
+  importStatus(true);
+  try{
+    const next=await request("/folder",body);
+    showCatalog(next);
+    folderDialog.close();importStatus(false);
+    await openSample(next.selected);
+  }catch(e){importStatus(false,e.message);}
+};
+// The import is a local draft until Apply. Only original response indices
+// are sent back, even when the gallery groups interleaved particle rows.
+const openPicks=(()=>{
+  const dialog=$("pick-dialog"),origin=$("pick-origin"),job=$("pick-job"),align=$("pick-align");
+  const image=$("pick-image"),grid=$("pick-grid"),loupe=$("pick-crop"),pageSize=15,span=1.7;
+  const alignment=k=>k==="stored"?"stored positions":k+" shifts applied";
+  const count=n=>n.toLocaleString();
+  let epoch=0,loading=false,saving=false,draft,mic,list,at,plane;
+  function problem(message=""){
+    put("pick-problem",message);$("pick-problem").hidden=!message;
+  }
+  function pending(on){
+    loading=on;
+    $("pick-setup").inert=$("pick-results").inert=on;
+    put("pick-preview",on?"Loading…":"Preview picks");
+    $("pick-close").disabled=saving;
+    if(on)problem();
+  }
+  function clearOutputs(){
+    $("pick-output-row").hidden=true;
+    $("pick-output").replaceChildren();
+    problem();
+  }
+  function setup(){
+    ++epoch;draft=plane=list=null;grid.replaceChildren();
+    dialog.dataset.review="false";
+    $("pick-results").hidden=true;$("pick-setup").hidden=false;
+    const saved=origin.value==="saved",info=state.pick_import;
+    $("pick-job-row").hidden=$("pick-align-row").hidden=saved;
+    $("pick-saved-hint").hidden=!saved;
+    if(saved)put("pick-saved-hint",info.saved+" · "+alignment(info.saved_alignment)+" · "+
+      plural(info.saved_count,"saved training pick"));
+    pending(false);clearOutputs();
+  }
+  function open(){
+    if(changing||!state?.pick_import||sizing||dialog.open)return;
+    const info=state.pick_import,n=state.fields.filter(f=>f.training).length;
+    put("pick-context",info.project+" · "+(joint()?"Import into "+target().name+" · ":"")+"Match picks to "+plural(n,"training image")+
+      ". Test images and existing labels stay unchanged. Review and recenter before adding.");
+    origin.replaceChildren();
+    if(info.saved)origin.add(option("References loaded with this sample","saved"));
+    if(info.connected)origin.add(option("Another CryoSPARC job","job"));
+    $("pick-origin-row").hidden=origin.length<2;
+    align.value="stored";job.value="";
+    setup();dialog.showModal();
+    (origin.value==="saved"?$("pick-preview"):job).focus();
+  }
+  $("import-picks").onclick=open;
+  $("pick-close").onclick=$("pick-cancel").onclick=()=>dialog.close();
+  dialog.oncancel=e=>{if(saving)e.preventDefault();};
+  dialog.onclose=()=>{++epoch;draft=list=plane=null;grid.replaceChildren();};
+  origin.onchange=$("pick-back-setup").onclick=setup;
+  align.onchange=job.oninput=clearOutputs;
+  function endpoint(){
+    if(origin.value==="saved")return "";
+    if($("pick-output").value)return $("pick-output").value;
+    let text=job.value.trim();
+    if(/^https?:\/\//i.test(text)){
+      // Only extract IDs. Never send the pasted link or fetch its contents.
+      const info=state.pick_import;
+      if(info.web_url&&new URL(text).host!==new URL(info.web_url).host)
+        throw new Error("The link points to another CryoSPARC server.");
+      const match=text.match(/#job\((P\d+)-(J\d+)\)/i)||
+        text.match(/\b(P\d+)(?:-W\d+)?-(J\d+)\b/i)||
+        text.match(/\b(P\d+)\/(?:workspaces\/W\d+\/)?(?:jobs\/)?(J\d+)\b/i);
+      if(!match||match[1].toUpperCase()!==info.project)
+        throw new Error("Choose a particle job in "+info.project+".");
+      text=match[2].toUpperCase();job.value=text;
+    }
+    if(!/^J[1-9]\d*(?::[\w.-]+)?$/i.test(text))
+      throw new Error("Enter a job ID such as J123 or paste a job link.");
+    return "J"+text.slice(1);
+  }
+  $("pick-setup").onsubmit=async e=>{
+    e.preventDefault();
+    if(loading)return;
+    const ticket=++epoch;
+    pending(true);
+    try{
+      const data=await request("/import-preview",{sample:state.sample,version:state.version,...speciesArgs(),
+        job:endpoint(),alignment:origin.value==="saved"?state.pick_import.saved_alignment:align.value});
+      if(ticket!==epoch||!dialog.open)return;
+      if(data.choices){
+        $("pick-output").replaceChildren(...data.choices.map(group=>option(group,group)));
+        $("pick-output-row").hidden=false;
+        pending(false);$("pick-output").focus();return;
+      }
+      const picks=data.picks.map((point,id)=>({...point,id,original:point,keep:true}));
+      const byField=new Map(state.fields.filter(f=>f.training).map(f=>[f.id,[]]));
+      for(const p of picks)byField.get(p.field).push(p);
+      const groups=state.fields.filter(f=>byField.get(f.id)?.length);
+      draft={picks,groups,byField,token:data.token,version:state.version};
+      put("pick-summary",(joint()?target().name+" · ":"")+data.endpoint+" · "+alignment(data.alignment)+" · "+
+        count(picks.length)+" of "+count(data.total-data.outside)+" matched picks available for training");
+      const labels={existing:"already labeled or nearby",painted:"in painted areas",
+        duplicates:data.duplicates===1?"duplicate":"duplicates",off_grid:"outside the image grid",
+        outside:"outside training images"};
+      put("pick-filtered",Object.entries(labels).filter(([key])=>data[key]).map(([key,label])=>
+        count(data[key])+" "+label).join(" · "));
+      $("pick-setup").hidden=true;$("pick-results").hidden=false;
+      dialog.dataset.review=String(!!picks.length);
+      for(const id of ["pick-review","pick-bulk","pick-apply"])$(id).hidden=!picks.length;
+      if(!picks.length){
+        put("pick-note","No new training picks. Check the job and training images or choose a different output.");
+        pending(false);return;
+      }
+      put("pick-note","Checked picks become positive labels across all training images. Skipping adds no label. Undo reverses the entire import.");
+      const first=groups.find(f=>f.id===field.id)||groups[0];
+      await show(first);
+    }catch(err){
+      if(ticket===epoch){pending(false);problem(err.message);}
+    }
+  };
+  async function show(next){
+    const ticket=++epoch;
+    pending(true);
+    try{
+      const bitmap=await imageFor(state.sample,next);
+      if(ticket!==epoch||!dialog.open)return;
+      plane=bitmap;mic=next;list=draft.byField.get(mic.id);at=0;
+      pending(false);draw();
+    }catch(e){
+      if(ticket!==epoch)return;
+      if(!plane)setup();
+      else{pending(false);image.value=String(mic.id);}
+      problem("Could not load this training image. "+e.message);
+    }
+  }
+  const moved=p=>p.x!==p.original.x||p.y!==p.original.y;
+  function draw(){
+    const pos=draft.groups.indexOf(mic),page=Math.floor(at/pageSize),start=page*pageSize;
+    image.replaceChildren(...draft.groups.map(f=>{
+      const points=draft.byField.get(f.id);
+      return option(f.title+" · "+points.filter(p=>p.keep).length+" / "+points.length,f.id);
+    }));
+    image.value=String(mic.id);
+    $("pick-earlier").disabled=pos===0;
+    $("pick-later").disabled=pos===draft.groups.length-1;
+    $("pick-page-prev").disabled=!page;
+    $("pick-page-next").disabled=start+pageSize>=list.length;
+    $("pick-back").disabled=at===0;$("pick-forward").disabled=at===list.length-1;
+    put("pick-page-info",list.length>pageSize?
+      (start+1)+"–"+Math.min(start+pageSize,list.length)+" of "+count(list.length):plural(list.length,"pick"));
+    const included=draft.picks.reduce((n,p)=>n+Number(p.keep),0);
+    put("pick-apply","Add "+count(included)+(included===1?" centre":" centres"));
+    $("pick-apply").disabled=!included;
+    grid.replaceChildren(...list.slice(start,start+pageSize).map((p,i)=>{
+      const j=start+i,cell=document.createElement("div"),button=document.createElement("button");
+      const tile=document.createElement("canvas"),rank=document.createElement("span"),check=document.createElement("input");
+      tile.width=tile.height=192;crop(tile,p,false,span,plane);rank.textContent=j+1;
+      button.className="tile";button.dataset.kept=p.keep;button.dataset.moved=moved(p);
+      button.setAttribute("aria-current",String(j===at));
+      button.setAttribute("aria-label","Inspect pick "+(j+1));button.append(tile,rank);
+      button.onclick=()=>{at=j;draw();};
+      check.type="checkbox";check.checked=p.keep;check.setAttribute("aria-label","Include pick "+(j+1));
+      check.onchange=()=>{at=j;p.keep=check.checked;draw();};
+      cell.append(button,check);return cell;
+    }));
+    const p=list[at];
+    $("pick-toggle").title=p.keep?"Skip this pick":"Include this pick";
+    put("pick-current","Pick "+(at+1)+" / "+list.length);
+    press("pick-toggle",p.keep);put("pick-toggle",p.keep?"✓ Included":"Skipped");
+    $("pick-restore").disabled=!moved(p);
+    // Keep the original crop fixed as the centre is moved. The thumbnail
+    // follows the new location and shows what the model will see.
+    crop(loupe,p.original,false,span,plane);
+    const c=loupe.getContext("2d"),size=loupe.width,k=size/(span*diameter());
+    const x=size/2+(p.x-p.original.x)*k,y=size/2+(p.y-p.original.y)*k;
+    c.beginPath();
+    for(const sign of [-1,1]){
+      c.moveTo(x+sign*8,y);c.lineTo(x+sign*28,y);
+      c.moveTo(x,y+sign*8);c.lineTo(x,y+sign*28);
+    }
+    c.lineWidth=6;c.strokeStyle="#18201c";c.stroke();
+    c.lineWidth=3;c.strokeStyle=palette.selected;c.stroke();
+  }
+  function step(to){at=clamp(to,0,list.length-1);draw();}
+  image.onchange=()=>show(draft.groups.find(f=>f.id===+image.value));
+  $("pick-earlier").onclick=()=>show(draft.groups[image.selectedIndex-1]);
+  $("pick-later").onclick=()=>show(draft.groups[image.selectedIndex+1]);
+  $("pick-page-prev").onclick=()=>step((Math.floor(at/pageSize)-1)*pageSize);
+  $("pick-page-next").onclick=()=>step((Math.floor(at/pageSize)+1)*pageSize);
+  $("pick-back").onclick=()=>step(at-1);
+  $("pick-forward").onclick=()=>step(at+1);
+  $("pick-toggle").onclick=()=>{list[at].keep=!list[at].keep;draw();};
+  for(const scope of ["all","image"])for(const action of ["keep","skip"]){
+    $("pick-"+action+"-"+scope).onclick=()=>{
+      for(const p of scope==="all"?draft.picks:list)p.keep=action==="keep";
+      draw();
+    };
+  }
+  document.addEventListener("keydown",e=>{
+    if(!dialog.open||!draft||!list||loading||e.ctrlKey||e.metaKey||e.altKey||e.target.matches("select"))return;
+    const key=e.key.toLowerCase();
+    if(!["arrowleft","arrowright","a","s"].includes(key))return;
+    e.preventDefault();
+    if(key==="a"||key==="s"){
+      if(e.repeat)return;
+      list[at].keep=key==="a";
+    }
+    step(at+(key==="arrowleft"?-1:1));
+  });
+  $("pick-loupe").onclick=e=>{
+    if(!e.detail)return;
+    const p=list[at],box=loupe.getBoundingClientRect();
+    const x=p.original.x+((e.clientX-box.left)/box.width-.5)*span*diameter();
+    const y=p.original.y+((e.clientY-box.top)/box.height-.5)*span*diameter();
+    if(x<0||y<0||x>=mic.width||y>=mic.height)return problem("Choose a centre inside the image.");
+    problem();p.x=x;p.y=y;p.keep=true;draw();
+  };
+  $("pick-restore").onclick=()=>{
+    const p=list[at];p.x=p.original.x;p.y=p.original.y;problem();draw();
+  };
+  $("pick-apply").onclick=async()=>{
+    if(loading||changing||!draft)return;
+    const kept=draft.picks.filter(p=>p.keep);
+    if(!kept.length)return;
+    const first=kept[0],target=draft.groups.find(f=>f.id===first.field);
+    saving=true;pending(true);put("pick-apply","Adding…");lock(true,"Saving training picks…");
+    try{
+      // Load the destination first. If an image fails, the edit is still unsent.
+      const bitmap=await imageFor(state.sample,target);
+      const next=await request("/edit",{op:"import",sample:state.sample,version:draft.version,...speciesArgs(),
+        token:draft.token,indices:kept.map(p=>p.id),
+        moves:kept.filter(moved).map(p=>({index:p.id,x:p.x,y:p.y}))});
+      state=next;visibleSpecies[activeSpecies]=true;alertUser();dialog.close();
+      activate(next.fields.find(f=>f.id===first.field),bitmap,"inspect");
+      $("show-positive").checked=true;source="positive";rebuild(first);
+      window.lastEdit={op:"import",version:state.version};
+    }catch(e){
+      problem(e.message);draw();
+    }finally{
+      saving=false;pending(false);lock(false);
+    }
+  };
+  return open;
+})();
+// Only an explicit change of starting weights alters the sample's training history.
+const modelLibraryUI=(()=>{
+  const dialog=$("models-dialog"),select=$("models-select"),open=$("models-open");
+  const saveName=$("models-save-name"),renameName=$("models-rename-name");
+  const mode="particle",fileInput=$("models-file");
+  const entry=id=>state.model_library.find(m=>m.id===id);
+  const inputName=value=>value==="denoised"?"Denoised":"Original";
+  const size=value=>Number(value.toFixed(2))+" Å";
+  let busy=false,stale=false,visit=0;
+  const available=()=>!joint()&&Array.isArray(state.model_library);
+  const blocked=()=>changing||!!sizing||scoring||awaitingSuggestions();
+  const input=()=>modelInput||state.input;
+  const width=()=>state.diameter_A??state.diameter*state.pixel;
+  const canSave=()=>state.yolo_available&&currentSuggestions()&&!scoreFailed&&positives()>0&&
+    result.info.trained&&!result.info.preview_only&&!!result.info.model_id;
+  const fitText=()=>canSave()?
+    [state.sample,inputName(input()),size(width()),plural(positives(),"centre")].join(" · "):
+    updatesPaused()?"Resume updates and wait for a fit before saving.":
+    "Mark a positive centre and wait for YOLO to finish before saving.";
+  const note=model=>"Your labels, input and particle diameter stay in place. "+
+    (positives()?"YOLO will refit on this sample’s labels.":model?
+      "Preview the saved model and accept a centre to fine-tune it.":"Mark a centre to train.")+
+    (updatesPaused()?" Resume updates when ready.":"");
+  const read=()=>request("/state?"+query({sample:state.sample}));
+  const saveArgs=name=>({name,model_id:result.info.model_id,input:input()});
+  const write=edit;
+  function status(text="",error=false){
+    put("models-status",text);
+    $("models-status").dataset.error=String(error);
+  }
+  function buttons(){
+    const model=entry(select.value),disabled=busy||stale;
+    select.disabled=disabled;
+    $("models-close").disabled=busy;
+    saveName.disabled=disabled||!canSave();
+    $("models-save").disabled=saveName.disabled||!saveName.value.trim();
+    renameName.disabled=disabled||!model;
+    $("models-rename").disabled=renameName.disabled||!renameName.value.trim()||renameName.value.trim()===model?.name;
+    $("models-use").disabled=disabled||select.value===(state.start_model||"");
+    $("models-import").disabled=fileInput.disabled=disabled;
+    $("models-export").disabled=disabled||!model;
+    $("models-export").title=model?"Download “"+model.name+"”":"Select a saved model to export it.";
+  }
+  function details(){
+    const model=entry(select.value),warnings=[];
+    $("models-rename-form").hidden=!model;
+    renameName.value=model?.name||"";
+    put("models-source",model?[model.source,inputName(model.input),size(model.diameter_A)].join(" · "):
+      (state.model_library.length?"Original YOLO starting weights.":"Save a fit or import a model from another picker."));
+    if(model&&model.input!==input())warnings.push("This sample uses "+inputName(input()).toLowerCase()+" images.");
+    if(model&&size(model.diameter_A)!==size(width()))warnings.push("This sample uses "+size(width())+".");
+    if(warnings.length)warnings.push("Check the predictions on several images.");
+    $("models-warning").hidden=!warnings.length;
+    put("models-warning",warnings.join(" "));
+    put("models-note",note(model));
+    put("models-use",select.value===(state.start_model||"")?"Current starting weights":
+      model?"Use as starting weights":"Use YOLO default");
+    buttons();
+  }
+  function populate(id){
+    select.replaceChildren(new Option("YOLO default",""),...state.model_library.map(m=>new Option(m.name,m.id)));
+    select.value=entry(id)?id:"";
+    details();
+    render();
+  }
+  function render(){
+    $("models-bar").hidden=!available();
+    if(!available())return;
+    const active=state.start_model?(entry(state.start_model)?.name||"Unavailable model"):"YOLO default";
+    put("models-active",active);
+    $("models-active").title=active;
+    open.disabled=blocked();
+  }
+  open.onclick=async()=>{
+    if(!available()||blocked()||dialog.open)return;
+    const id=++visit;
+    saveName.value="";
+    put("models-fit",fitText());
+    stale=true;
+    populate(state.start_model);
+    status("Checking saved models…");
+    dialog.showModal();
+    try{
+      // Another open sample may have saved or renamed a model since this page loaded.
+      const latest=await read();
+      if(id!==visit||!dialog.open)return;
+      if(latest.version!==state.version||latest.sample!==state.sample||latest.busy)
+        throw new Error("This sample changed. Close Models and reload the page.");
+      state.model_library=latest.model_library;
+      stale=false;
+      populate(state.start_model);
+      status();
+      select.focus();
+    }catch(e){if(id===visit&&dialog.open)status(e.message,true);}
+  };
+  async function change(action){
+    const save=action==="save_model",start=action==="start_model";
+    if(busy||stale||blocked()||$(save?"models-save":start?"models-use":"models-rename").disabled)return;
+    const name=(save?saveName:renameName).value.trim();
+    const args=save?saveArgs(name):start?{model_id:select.value||null}:{model_id:select.value,name};
+    busy=true;buttons();status(start?"Changing starting weights…":"Saving…");
+    try{
+      await write(action,args);
+      if(start){dialog.close();return;}
+      if(save)saveName.value="";
+      populate(save?state.model_library.find(m=>m.name===name)?.id:args.model_id);
+      status(save?"Saved “"+name+"”. Starting weights are unchanged.":"Renamed to “"+name+"”.");
+    }catch(e){status(e.message,true);}
+    finally{busy=false;buttons();if(dialog.open)select.focus();}
+  }
+  function download(model,blob){
+    const safe=model.name.normalize("NFKC").replace(/[^\p{L}\p{N}._-]+/gu,"-").replace(/^[.-]+|[.-]+$/g,"");
+    const name=Array.from(safe).slice(0,48).join("")||model.id.slice(0,12);
+    const link=document.createElement("a");
+    link.download="live-picker-"+mode+"-"+name+".safetensors";
+    link.href=URL.createObjectURL(blob);
+    dialog.append(link);
+    link.click();
+    link.remove();
+    setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+  }
+  async function transfer(file){
+    const model=entry(select.value);
+    if(!dialog.open||busy||stale||blocked()||(!file&&!model))return;
+    if(file&&(!/\.safetensors$/i.test(file.name)||!file.size||file.size>16*1024*1024)){
+      status("Choose a Live Picker .safetensors file up to 16 MiB.",true);
+      return;
+    }
+    const context={mode,sample:state.sample||"",version:state.version};
+    busy=true;buttons();status(file?"Importing model…":"Preparing download…");
+    try{
+      const path=file?"import?"+new URLSearchParams(context):"export";
+      const response=await fetch("/api/models/"+path,{
+        method:"POST",headers:{"Content-Type":file?"application/octet-stream":"application/json"},
+        body:file||JSON.stringify({...context,model_id:model.id})
+      });
+      if(!response.ok){
+        const data=await response.json().catch(()=>null);
+        throw new Error(data?.error||"Model transfer failed (HTTP "+response.status+").");
+      }
+      if(file){
+        const data=await response.json();
+        state.model_library=data.model_library;
+        populate(data.model.id);
+        const name="“"+data.model.name+"”";
+        const message=data.duplicate?"These weights are already saved as "+name+".":
+          data.renamed?"Name in use. Imported as "+name+".":"Imported "+name+".";
+        status(message+" Starting weights are unchanged.");
+      }else{
+        if(response.headers.get("Content-Type")?.split(";")[0]!=="application/octet-stream")
+          throw new Error("Unexpected model download. Check the picker connection.");
+        download(model,await response.blob());
+        status("Download started for “"+model.name+"”.");
+      }
+    }catch(e){status(e.message,true);}
+    finally{busy=false;buttons();if(dialog.open)select.focus({preventScroll:true});}
+  }
+  $("models-export").onclick=()=>transfer(null);
+  $("models-import").onclick=()=>fileInput.click();
+  fileInput.onchange=()=>{
+    const file=fileInput.files[0];
+    fileInput.value="";
+    if(file)transfer(file);
+  };
+  select.onchange=()=>{status();details();};
+  saveName.oninput=renameName.oninput=buttons;
+  $("models-save-form").onsubmit=e=>{e.preventDefault();change("save_model");};
+  $("models-rename-form").onsubmit=e=>{e.preventDefault();change("rename_model");};
+  $("models-use").onclick=()=>change("start_model");
+  $("models-close").onclick=()=>dialog.close();
+  dialog.oncancel=e=>{if(busy)e.preventDefault();};
+  return render;
+})();
+
+function activate(mic,image,preferredTool){
+  ++imageSeq;clearTimeout(displayTimer);
+  if(similar&&!similar.training&&mic.id!==similar.example.field)clearSimilar();
+  field=mic;img=image;descriptors.clear();
+  rememberView();
+  displayed=settings[displaySource];displayUI();
+  source="picks";index=-1;scoreAnchor=null;
+  drag=hover=sizing=brushTip=null;hidden=false;
+  fit();
+  tool=training()?(preferredTool??(hasDetector()?"inspect":"positive")):"inspect";
+  requery();
+}
+// Only older connected samples need a separate, read-only CTF lookup.
+// Keep the response keyed by UID so switching fields cannot mix estimates.
+let savedDefocus={};
+function showMicrograph(mic){
+  const name=mic.filename||"";
+  const {df1_A:a,df2_A:b}=savedDefocus[mic.uid]||mic;
+  const known=Number.isFinite(a)&&Number.isFinite(b)&&(a!==0||b!==0);
+  $("micrograph-info").hidden=!name&&!known;
+  $("micrograph-name").textContent=name;
+  $("micrograph-name").title=name;
+  const value=$("micrograph-defocus");
+  value.hidden=!known;
+  value.textContent=known?"Defocus "+((a+b)/20000).toFixed(2)+" µm":"";
+  value.title=known?"Mean defocus · DF1 "+a.toFixed(1)+" Å · DF2 "+b.toFixed(1)+" Å":"";
+}
+async function loadDefocus(sample){
+  savedDefocus={};
+  if(!sample||state.fields.some(m=>Number.isFinite(m.df1_A)))return;
+  try{
+    const reply=await fetch("/api/defocus?sample="+encodeURIComponent(sample),{cache:"no-store"});
+    if(!reply.ok)return;
+    const values=await reply.json();
+    if(state.sample===sample){
+      savedDefocus=values;
+      showMicrograph(field);
+    }
+  }catch{ /* Optional source metadata can be unavailable offline. */ }
+}
+function inspectIndex(mic){return mic.inspect_index;}
+function validIndex(n){return Number.isSafeInteger(n)&&n>=0;}
+function fieldIndex(mic){
+  const n=inspectIndex(mic);
+  return validIndex(n)?n:validIndex(mic.source_index)?mic.source_index:null;
+}
+function showFieldIndex(){
+  const control=$("field-index-control"),input=$("field-index"),n=fieldIndex(field);
+  control.hidden=n===null;
+  if(control.hidden)return;
+  const inspect=validIndex(inspectIndex(field));
+  put("field-index-name",inspect?"Inspect index":"Source index");
+  control.title=(inspect?"Zero-based micrograph index in Inspect Particle Picks.":
+    "Zero-based row in the source job. This agrees with Inspect only for the same complete source in the same order.")+
+    " Enter an index, micrograph UID or filename and press Return. Esc cancels.";
+  if(document.activeElement!==input){
+    input.setCustomValidity("");
+    input.value=String(n);
+  }
+}
+const jumpIndex=$("field-index");
+jumpIndex.onfocus=()=>jumpIndex.select();
+jumpIndex.oninput=()=>jumpIndex.setCustomValidity("");
+jumpIndex.onblur=()=>{
+  jumpIndex.setCustomValidity("");
+  jumpIndex.value=fieldIndex(field)??"";
+};
+jumpIndex.onkeydown=e=>{
+  e.stopPropagation();
+  if(e.key==="Escape"){jumpIndex.blur();return;}
+  if(e.key!=="Enter"||changing)return;
+  e.preventDefault();
+  const text=jumpIndex.value.trim(),n=Number(text),inspect=validIndex(inspectIndex(field));
+  const valid=/^\d+$/.test(text)&&validIndex(n);
+  // Treat a 64-bit CryoSPARC UID as text. A displayed row number can change
+  // when Inspect sorts or filters a table.
+  const hits=valid?state.fields.filter(f=>(inspect?inspectIndex(f):f.source_index)===n):
+    state.fields.filter(f=>text && (f.uid===text || f.filename===text.split('/').pop()));
+  if(hits.length!==1){
+    jumpIndex.setCustomValidity(!valid?"Enter a loaded index, exact micrograph UID or filename.":
+      hits.length?"More than one image has this index. Use the image list.":
+      "This index is outside the loaded sample. Choose a loaded image.");
+    jumpIndex.reportValidity();
+    return;
+  }
+  jumpIndex.blur();
+  changeField(hits[0].id);
+};
+async function changeField(id){
+  if(changing||!state||field.id===id)return;
+  const mic=state.fields.find(f=>f.id===id);
+  if(!mic)return;
+  alertUser();lock(true,"Opening micrograph…");
+  if(training())lastTrainingTool=tool;
+  try{activate(mic,await imageFor(state.sample,mic),lastTrainingTool);}
+  catch(e){alertUser(e.message);}
+  finally{lock(false);}
+}
+async function edit(op,args={},prefer=null,fromShift=false){
+  if(!state||changing||(sizing&&op!=="diameter"))return;
+  const library=["save_model","rename_model","start_model"].includes(op);
+  if(!training()&&!library&&!["undo","redo","reset","examples","species"].includes(op))return;
+  const start=performance.now();
+  lock(true,library?"Updating models…":op==="diameter"?"Updating particle size…":"Saving labels…",fromShift);alertUser();
+  try{
+    const oldField=field.id,exampleField=state.exampleField;
+    const tag=["undo","redo","species"].includes(op)?{}:speciesArgs();
+    const next=await request("/edit",{sample:state.sample,version:state.version,op,...tag,...args});
+    if(op==="save_model"||op==="rename_model"){
+      // Library metadata never replaces reviewed labels, the current fit or its selection.
+      if(next.sample!==state.sample||next.version!==state.version)throw new Error("Sample changed. Reload to synchronize.");
+      state.model_library=next.model_library;
+      state.can_save_model=next.can_save_model;
+      return;
+    }
+    const reconfigured=JSON.stringify(state.species)!==JSON.stringify(next.species);
+    const resized=reconfigured||state.diameter!==next.diameter,switched=state.start_model!==next.start_model;
+    if(resized||switched||op==="reset"||op==="relabel"||(!next.start_model&&!next.marks.some(m=>m.kind==="positive")))clearSimilar();
+    state=next;sizing=null;
+    if(reconfigured){
+      result=null;scores.clear();
+      if(joint()&&ranking==="combined"){ranking="yolo";$("order").value="best";}
+      if(!joint())threshold=state.thresholds.C;
+      initSpecies();rememberView();
+    }
+    if(op==="relabel"){
+      activeSpecies=args.target;threshold=speciesCutoffs[activeSpecies];
+      descriptors.clear();rememberView();
+    }
+    if(joint())visibleSpecies[activeSpecies]=true;
+    if(switched){
+      scores.clear();skips.clear();result=null;
+      tool=training()&&!hasDetector()?"positive":"inspect";
+    }
+    if(updatesPaused()&&(switched||resized||op==="reset"||!hasDetector())){
+      scores.clear();pausedVersion=state.version;
+    }
+    if(resized){
+      descriptors.clear();skips.clear();sampleTitle();
+    }
+    const id=op==="examples"?(exampleField??oldField):oldField;
+    const mic=next.fields.find(f=>f.id===id)||next.fields[0];
+    if(mic.id!==oldField){
+      activate(mic,await imageFor(next.sample,mic));
+    }else{
+      field=mic;hover=null;
+      if(!fromShift)drag=null;
+      if(op==="reset"){tool=training()&&!hasDetector()?"positive":"inspect";skips.clear();}
+      if(switched)$("show-picks").checked=true;
+      if(!resized)hidden=false;
+      if(op==="accept"||op==="relabel")$("show-positive").checked=true;
+      if(["positive","negative"].includes(args.kind))$("show-"+args.kind).checked=true;
+      if(op==="stroke"||op==="reject")$("show-negative").checked=true;
+      const previous=!resized&&!switched&&source==="picks"&&!prefer?selected():null;
+      source=prefer?.kind||"picks";
+      requery(prefer||previous,!resized&&!switched,previous?index:0);
+    }
+    window.lastEdit={op,version:state.version,elapsed_ms:performance.now()-start};
+  }catch(e){if(library||fromShift||op==="species")throw e;alertUser(e.message);}
+  finally{lock(false);}
+}
+
+// Keep the manual pause independent of a temporary Shift hold. Save each
+// gesture against the version returned by the previous edit, even if the
+// user has already released Shift by the time the server replies.
+function finishShift(){
+  if(!shiftBatch||shiftBatch.held||drag?.shift||savingShiftEdits())return;
+  const {resume}=shiftBatch;
+  shiftBatch=null;
+  if(resume){
+    pausedVersion=null;
+    if(!currentSuggestions())requery(selected(),true,index);
+  }
+  if(!changing)controls();
+}
+function releaseShift(){
+  if(!shiftBatch)return;
+  shiftBatch.held=false;
+  finishShift();
+}
+async function saveShiftEdit(op,args){
+  if(!shiftBatch){
+    shiftBatch={held:true,resume:!updatesPaused(),queue:[]};
+    clearTimeout(scoreTimer);scorePending=null;
+    if(shiftBatch.resume)pausedVersion=state.version;
+  }
+  const {queue}=shiftBatch;
+  queue.push({op,args});
+  paint();
+  if(queue.length>1)return;
+  try{
+    while(queue.length){
+      const item=queue[0];
+      await edit(item.op,item.args,null,true);
+      queue.shift();
+    }
+  }catch(e){
+    alertUser("Could not save "+plural(queue.length,"edit")+". "+e.message);
+    queue.length=0;
+  }finally{
+    finishShift();paint();
+  }
+}
+
+// Only scoring pauses. Each annotation still goes straight to the journal.
+$("pause-updates").onclick=()=>{
+  if(changing||shiftBatch||!state?.yolo_available||sizing)return;
+  if(updatesPaused()){
+    pausedVersion=null;
+    if(!currentSuggestions())requery(selected());
+  }else{
+    clearTimeout(scoreTimer);scorePending=null;
+    pausedVersion=state.version;
+    // Never unlock an old overlay from a fit already in progress.
+    if(!currentSuggestions())requery();
+  }
+  try{
+    if(updatesPaused())sessionStorage.setItem(pauseKey(),"1");
+    else sessionStorage.removeItem(pauseKey());
+  }catch{ /* Keep the current tab usable without persistent storage. */ }
+  controls();
+};
+
+// At most one ranking request is in flight. Rapid marking coalesces to the
+// newest version. An older result may enter the cache but cannot repaint it.
+function requery(anchor=null,afterEdit=false,rank=0){
+  clearTimeout(scoreTimer);delayedScoreError=null;
+  scoreAnchor=anchor;scoreFailed=false;scorePending=null;
+  if(updatesPaused()){
+    // A frozen combined preview still contains the original YOLO scores.
+    result=hasDetector()?scores.get(scoreKey(pausedVersion))||
+      scores.get(scoreKey(pausedVersion,"combined"))||null:null;
+    rebuild(anchor,rank);
+    return;
+  }
+  const key=scoreKey();
+  // Production must refresh the exact model identity frozen by the server.
+  const cached=catalog.production ? null : scores.get(key)||null;
+  // Only label edits preserve the previous YOLO suggestions. Moving to a
+  // different image, changing sampling or switching input clears the overlay.
+  const refit=afterEdit&&hasDetector();
+  result=cached||(refit?result:null);
+  rebuild(anchor,rank);
+  if(!state.yolo_available||!hasDetector()||cached)return;
+  const body={sample:state.sample,version:state.version,engine,input:modelInput,field:field.id,ranking};
+  const queue=()=>{
+    if(updatesPaused()||key!==scoreKey())return;
+    scorePending={key,body};
+    runScore();
+  };
+  if(refit)scoreTimer=setTimeout(queue,450);
+  else queue();
+}
+async function runScore(){
+  if(scoring)return;
+  scoring=true;
+  try{
+    while(scorePending&&!updatesPaused()){
+      const {key,body}=scorePending;
+      scorePending=null;
+      try{
+        const scored=await request("/score",body);
+        if(scored.version!==body.version||scored.field!==body.field||scored.engine!==body.engine||
+            (body.input&&scored.input!==body.input)||
+            scored.sample!==body.sample)
+          throw new Error("Scoring returned a different revision. Reload to synchronize.");
+        scores.set(key,scored);
+        if(scores.size>10)scores.delete(scores.keys().next().value);
+        if(key!==scoreKey())continue;
+        if(scorePending?.key===key)scorePending=null;
+        result=scored;
+        rebuild(selected()||scoreAnchor,index);
+        if(!changing)controls();
+      }catch(e){
+        if(updatesPaused()||key!==scoreKey())continue;
+        if(changing){delayedScoreError=e.message;continue;}
+        result=null;rebuild();
+        scoreFailed=true;alertUser(e.message);
+        if(!changing)controls();
+      }
+    }
+  }finally{scoring=false;modelLibraryUI();}
+}
+function rememberView(){
+  rememberSpecies();
+  const args={sample:state.sample,engine,...speciesArgs(),...gapArgs()};
+  if(catalog.production){
+    if(modelInput)args.input=modelInput;
+    if(field?.uid)args.uid=field.uid;
+    args.cutoff=cutoff();
+    args.ranking=ranking;
+  }
+  history.replaceState(null,"","?"+query(args));
+}
+function productionLink(){
+  if(catalog?.production!==true||!state.yolo_available||sizing||changing||scoreFailed||
+     !result?.info?.model_id||result.version!==state.version||result.input!==modelInput||
+     result.engine!==engine||result.sample!==state.sample||result.field!==field.id)return null;
+  const args={run:"yolo",sample:state.sample,version:state.version,
+    model_id:result.info.model_id,input:modelInput};
+  if(joint())Object.assign(args,speciesArgs(),gapArgs(),{
+    preview_cutoffs:speciesCutoffs.map((v,i)=>i===activeSpecies?cutoff():v).join(",")
+  });
+  return "/?"+query(args);
+}
+function marks(kind,id=activeSpecies){
+  return state.marks.flatMap((p,i)=>p.field===field.id&&p.kind===kind&&(!joint()||(p.species??0)===id)?[{...p,i}]:[]);
+}
+// Diversity uses cached mean-subtracted, unit-length 8 × 8 intensity crops.
+// Farthest-first chooses a review queue from the highest-ranked candidates.
+function descriptor(p){
+  const key=p.x+","+p.y;
+  if(descriptors.has(key))return descriptors.get(key);
+  const patch=document.createElement("canvas");patch.width=patch.height=8;
+  crop(patch,p,false,1.2);
+  const a=patch.getContext("2d").getImageData(0,0,8,8).data;
+  const v=Float32Array.from({length:64},(_,i)=>a[4*i]);
+  const mean=v.reduce((s,x)=>s+x,0)/64;
+  const norm=Math.sqrt(v.reduce((s,x)=>s+(x-mean)**2,0))||1;
+  for(let i=0;i<64;i++)v[i]=(v[i]-mean)/norm;
+  if(descriptors.size>=2500)descriptors.delete(descriptors.keys().next().value);
+  descriptors.set(key,v);return v;
+}
+function diverse(list){
+  const n=Math.min(200,list.length);
+  if(n<2)return list;
+  const vectors=list.slice(0,n).map(descriptor),closest=new Float32Array(n).fill(Infinity);
+  const chosen=[],seen=new Set();
+  let next=0;
+  for(let k=0;k<Math.min(48,n);k++){
+    const v=vectors[next];seen.add(next);chosen.push(list[next]);
+    let best=-1;
+    for(let i=0;i<n;i++){
+      if(seen.has(i))continue;
+      let d=0;const u=vectors[i];
+      for(let j=0;j<64;j++)d+=(u[j]-v[j])**2;
+      closest[i]=Math.min(closest[i],d);
+      if(closest[i]>best){next=i;best=closest[i];}
+    }
+  }
+  return chosen.concat(list.filter((p,i)=>!seen.has(i)));
+}
+// Test the full swept path, including long gaps between pointer events.
+// Cache decisions while adjusting the cutoff or changing the gallery order.
+let reviewCache,contextSpecies=[];
+function reviewFilter(positive,negative,id=activeSpecies){
+  if(reviewCache?.state!==state||reviewCache.result!==result||reviewCache.field!==field)
+    reviewCache={state,result,field,filters:new Map()};
+  if(reviewCache.filters.has(id))return reviewCache.filters.get(id);
+  const size=diameter(id);
+  const marks=positive.concat(negative),segments=[],known=new WeakMap();
+  for(const {points,radius:r} of fieldStrokes(id)){
+    for(let i=1;i<points.length;i++){
+      const [x,y]=points[i-1],[u,v]=points[i],dx=u-x,dy=v-y;
+      segments.push({x,y,dx,dy,len:dx*dx+dy*dy,r2:r*r,
+        l:Math.min(x,u)-r,t:Math.min(y,v)-r,h:Math.max(x,u)+r,b:Math.max(y,v)+r});
+    }
+  }
+  const covers=p=>segments.some(s=>{
+    if(p.x<s.l||p.x>s.h||p.y<s.t||p.y>s.b)return false;
+    const x=p.x-s.x,y=p.y-s.y,t=s.len?clamp((x*s.dx+y*s.dy)/s.len,0,1):0;
+    return (x-s.dx*t)**2+(y-s.dy*t)**2<=s.r2;
+  });
+  const keep=p=>{
+    if(!known.has(p))known.set(p,!marks.some(m=>distance(p,m)<=.25*size)&&
+      (!covers(p)||positive.some(m=>distance(p,m)<=.5*size)));
+    return known.get(p);
+  };
+  reviewCache.filters.set(id,keep);
+  return keep;
+}
+// One pinned crop, independent of the cursor and of explicit YOLO labels.
+// Keep detector objects intact so grouped edits always use their original indices.
+function clearSimilar(){
+  clearTimeout(ccTimer);ccJob=null;
+  if(!similar)return;
+  if($("order").value==="similar")$("order").value=similar.previous;
+  $("order").querySelector('[value="similar"]')?.remove();
+  similar=null;
+  $("similar-bar").hidden=true;
+  const t=$("similar-image");
+  t.getContext("2d").clearRect(0,0,t.width,t.height);
+}
+function findSimilar(){
+  const p=selected();
+  if(!p||changing||sizing||$("find-similar").disabled||!reviewableSuggestions())return;
+  const previous=similar?.previous||$("order").value;
+  if(!similar)$("order").add(option("Similar first","similar"));
+  similar={example:{field:field.id,x:p.x,y:p.y},image:img,title:field.title,training:training(),previous};
+  $("order").value="similar";
+  source="picks";hidden=false;$("show-picks").checked=true;
+  scoreAnchor=null;
+  rebuild();controls();
+}
+function matchingScores(){
+  // A less restrictive search already covers all surviving suggestions.
+  return similar?.result===result&&similar?.min<=cutoff()&&
+    (similar.gap==null||(exclusive&&similar.gap<=minScoreGap))?similar.scores:null;
+}
+function queueSimilarity(){
+  // A refit, field change, pause or cutoff move can supersede a request.
+  // Never paint a score onto another list, even if the lists have equal length.
+  clearTimeout(ccTimer);ccJob=null;
+  if(!similar||!reviewableSuggestions()||!unreviewed.length||matchingScores())return;
+  const ref=similar,preview=result,rows=above,kind=$("cc-source").value;
+  const body={sample:state.sample,version:state.version,field:field.id,input:preview.input,
+    model_id:preview.info.model_id,source:kind,example:ref.example,cutoff:cutoff()};
+  Object.assign(body,speciesArgs(),gapArgs());
+  if(!currentSuggestions())body.frozen_version=pausedVersion;
+  ccJob=body;
+  const current=()=>ccJob===body&&similar===ref&&result===preview&&state.version===body.version&&
+    field.id===body.field&&kind===$("cc-source").value&&cutoff()===body.cutoff&&reviewableSuggestions();
+  ccTimer=setTimeout(async()=>{
+    if(!current())return;
+    try{
+      const data=await request("/similar",body);
+      if(!current())return;
+      if(data.model_id!==body.model_id||data.version!==body.version||data.field!==body.field||
+         data.min_score_gap!==body.min_score_gap||
+         data.source!==kind||data.cutoff!==body.cutoff||!Array.isArray(data.cc)||data.cc.length!==rows.length||
+         !data.cc.every(v=>Number.isFinite(v)&&Math.abs(v)<=1))
+        throw new Error("The similarity scores do not match the preview.");
+      ref.scores=new Map(rows.map((p,i)=>[p,data.cc[i]]));
+      ref.result=preview;ref.min=body.cutoff;ref.gap=body.min_score_gap;
+    }catch(error){
+      if(!current())return;
+      clearSimilar();
+      alertUser("Could not rank by similarity. "+error.message,false);
+    }
+    const focus=source==="picks"&&document.activeElement===$("find-similar");
+    rebuild(source==="picks"?null:selected());
+    if(!changing){controls();if(focus)focusPreview();}
+  },70);
+}
+// Only the gallery changes order. Original detector indices, cutoff and
+// rotational similarity requests must always refer to the same proposals.
+const usesCombined=()=>!!result?.info?.ranking&&$("order").value==="combined";
+function byCombined(a,b){
+  // Very low YOLO scores can be shown below the scoring floor. Keep these
+  // unadjusted proposals together after the scored set, even for near-zero ranks.
+  const left=Number.isFinite(a.combined),right=Number.isFinite(b.combined);
+  if(left!==right)return right?1:-1;
+  return (left?b.combined-a.combined:0)||b.score-a.score;
+}
+function rankingUI(){
+  const factors=result?.info?.ranking||"";
+  const available=!!result?.info?.ranking_available||!!factors;
+  if(Array.isArray(state.species))$("rank-combined").hidden=joint();
+  $("rank-combined").disabled=joint()||!available||(updatesPaused()&&!factors);
+  const note=$("rank-note");
+  note.hidden=!result||source!=="picks"||!!similar||joint();
+  if(note.hidden){note.textContent="";return;}
+  const active=[["J","junk"],["P","target views"],["C","rejections"]]
+    .filter(([code])=>factors.includes(code)).map(([,name])=>name);
+  const near=$("order").value==="uncertain";
+  put("rank-note",near?"Closest to the YOLO cutoff first.":
+    ranking==="yolo"?"Using YOLO scores only.":
+    !active.length?"Using YOLO scores until you add a centre.":
+    "Cutoff uses YOLO. Ranking checks "+active.join(", ")+"."+
+    (cutoff()<.10?" Dotted scores below 0.10 use YOLO only.":""));
+  note.title=ranking==="yolo"?(available?"Combined score adds a slower ranking pass.":"Add a centre to enable combined scoring."):
+    "Junk scoring starts with one centre. Target views need eight centres. A rejected pick then adds contrastive scoring. Picks below 0.10 keep their YOLO scores and appear last.";
+}
+// Bucket an immutable preview once. Changing the gap or any cutoff does not
+// refit, renumber predictions, or change which species competed for a centre.
+let speciesCache;
+function jointOverlay(){
+  if(speciesCache?.state!==state||speciesCache.field!==field||speciesCache.result!==result){
+    const groups=state.species.map((_,id)=>{
+      const positive=marks("positive",id),negative=marks("negative",id);
+      return {id,positive,negative,rows:[],keep:reviewFilter(positive,negative,id)};
+    });
+    for(const p of result?.picks||[])groups[p.species].rows.push(p);
+    speciesCache={state,field,result,groups};
+  }
+  const groups=speciesCache.groups;
+  for(const group of groups){
+    const {id,rows,positive,negative,keep}=group;
+    if(id===activeSpecies)continue;
+    const picks=[];
+    for(const p of rows){
+      if(p.score>=speciesCutoffs[id]&&passesGap(p)&&keep(p))picks.push(p);
+      if(picks.length===displayLimit)break;
+    }
+    contextSpecies.push({id,picks,positive,negative});
+  }
+  const active=groups[activeSpecies];
+  above=active.rows.filter(p=>{
+    if(p.score<cutoff())return false;
+    if(passesGap(p))return true;
+    excludedByGap++;
+    return false;
+  });
+  return active;
+}
+function rebuild(anchor=null,rank=0){
+  clearSelection();
+  contextSpecies=[];excludedByGap=0;
+  let positive,negative;
+  if(joint())({positive,negative}=jointOverlay());
+  else{
+    speciesCache=null;
+    positive=marks("positive");negative=marks("negative");
+    above=result?result.picks.filter(p=>p.score>=cutoff()):[];
+  }
+  unreviewed=above.filter(reviewFilter(positive,negative));
+  let candidates=unreviewed.slice();
+  available=candidates.length;
+  const order=$("order").value;
+  queueSimilarity();
+  const cc=matchingScores();
+  if(ccJob)candidates=[];
+  else if(cc)candidates.sort((a,b)=>cc.get(b)-cc.get(a)||b.score-a.score);
+  else if(usesCombined())candidates.sort(byCombined);
+  else candidates.sort((a,b)=>order==="uncertain"?a.score-b.score:b.score-a.score);
+  // Rank all qualifying peaks first, including those beyond the ordinary gallery.
+  candidates=candidates.slice(0,displayLimit);
+  if(order==="diverse")candidates=diverse(candidates);
+  const passed=skips.get(skipKey())||[];
+  if(passed.length){
+    const later=[],first=[];
+    for(const p of candidates)(passed.some(m=>distance(p,m)<.2*diameter())?later:first).push(p);
+    candidates=first.concat(later);
+  }
+  batches={picks:candidates,positive,negative};
+  const list=batches[source];
+  // Follow the same centre when possible. If it disappeared, stay at its rank.
+  index=list.length?clamp(rank,0,list.length-1):-1;
+  if(anchor&&list.length){
+    let best=.5*diameter();
+    list.forEach((p,i)=>{const d=distance(p,anchor);if(d<best){best=d;index=i;}});
+  }
+}
+// Keep the gallery controls stationary as the fit changes.
+function yoloFeedback(show,pending){
+  if(updatesPaused()){
+    clearInterval(yoloClock);yoloClock=null;
+    $("yolo-feedback").hidden=false;
+    $("yolo-progress").hidden=true;
+    $("yolo-current").hidden=false;
+    const edits=state.version-pausedVersion;
+    put("yolo-current",(edits?plural(edits,"edit")+" saved":"Updates paused")+
+      (shiftBatch?.resume?" · Release Shift to update YOLO":
+       result?" · Reviewing frozen suggestions":" · Resume to refresh suggestions"));
+    return;
+  }
+  $("yolo-feedback").hidden=!show;
+  $("yolo-progress").hidden=!pending;
+  $("yolo-current").hidden=pending;
+  if(!show||!pending){
+    clearInterval(yoloClock);yoloClock=null;
+    if(show){
+      const info=result.info;
+      if(info.preview_only&&(state.marks.length||state.strokes?.length)){
+        put("yolo-current",info.ranking?.includes("C")?
+          "Rejections updated the combined ranking. Saved YOLO weights are unchanged.":
+          "Add a positive centre to fine-tune YOLO with your corrections.");
+        return;
+      }
+      const fitted=info.preview_only?"Saved model preview":info.cached||info.cache_hit?"Cached":info.steps+" steps";
+      const fit=!info.cached&&info.new_steps&&Number.isFinite(info.fit_seconds)?" · Fit "+fmt(info.fit_seconds,1)+" s":"";
+      const elapsed=info.cached?result.ms:info.score_seconds*1000;
+      put("yolo-current",fitted+fit+(Number.isFinite(elapsed)?" · "+(info.cached?"Loaded":"Score")+" "+fmt(elapsed,0)+" ms":""));
+    }
+    return;
+  }
+  put("yolo-phase",result?"Previous suggestions paused":"Updating YOLO · Keep labeling");
+  if(!yoloClock){
+    const start=performance.now();
+    const elapsed=()=>put("yolo-elapsed",Math.floor((performance.now()-start)/1000)+" s");
+    elapsed();yoloClock=setInterval(elapsed,1000);
+  }
+}
+function controls(){
+  speciesUI();
+  const positive=positives(),negative=state.marks.filter(p=>isActive(p)&&p.kind==="negative").length;
+  const strokes=(state.strokes||[]).filter(isActive);
+  for(const [id,n] of [["n-strokes",strokes.length],["field-strokes",fieldStrokes().length]]){
+    $(id).hidden=!n;
+    put(id,n?" + "+plural(n,"stroke"):"");
+  }
+  $("negative").title=brushEnabled()?"Click to reject a pick or drag to paint background (N). Marked centres are protected from the brush.":
+    "Click false positives to label them as negatives (N)";
+  const pending=awaitingSuggestions();
+  const paused=updatesPaused(),toggle=$("pause-updates");
+  toggle.hidden=!state.yolo_available;
+  toggle.disabled=!!sizing||changing||!!shiftBatch;
+  press("pause-updates",paused);
+  put("pause-updates",shiftBatch?.resume?"Holding Shift":paused?"Resume updates":"Pause updates");
+  toggle.title=shiftBatch?.resume?"Release Shift to update YOLO with all saved labels":
+    paused?"Update YOLO with all saved labels and resume automatic updates":
+    "Keep saving labels without starting new YOLO fits. A fit already running can finish.";
+  const ready=hasDetector();
+  modelLibraryUI();
+  yoloFeedback(state.yolo_available&&ready&&!scoreFailed,pending);
+  $("status").dataset.scoring=String(pending);
+  $("status").dataset.paused=String(paused);
+  put("status",!state.yolo_available?"YOLO unavailable · Labels only":paused?"YOLO paused · Labels saved":pending?"Updating YOLO…":
+    scoreFailed?"Scoring failed":!ready?"Add a positive centre to start":
+    "YOLO · "+(result.info.cached?"Cached · ":"")+fmt(result.ms,0)+" ms");
+  put("n-positive",positive);put("centre-unit",positive===1?"centre":"centres");put("n-negative",negative);
+  $("import-picks").hidden=!state.pick_import;
+  $("import-picks").disabled=!!sizing;
+  $("import-picks").title="Review centres for your training images before training YOLO";
+  const localExample=!joint()&&training()&&state.examples>0&&state.exampleField===field.id;
+  $("example").disabled=$("example").hidden=!localExample;
+  $("example").title="Add a stored example on this image";
+  $("example").classList.toggle("primary",!ready);
+  $("undo").disabled=!training()||!state.canUndo;
+  $("redo").disabled=!training()||!state.canRedo;
+  $("reset").disabled=!training()||!(positive+negative+strokes.length);
+  $("reset").hidden=$("reset").disabled;
+  if(sizing)for(const id of ["undo","redo","example","reset"])$(id).disabled=true;
+  const needsRefresh=paused&&ready&&!currentSuggestions();
+  $("export").disabled=pending||scoreFailed||needsRefresh;
+  $("export").title=needsRefresh?"Resume updates to export current picks.":
+    joint()?"Save all labels and this field’s "+target().name+" picks above its cutoff as JSON":
+    "Save all labels and this field’s model picks above the cutoff as JSON";
+  const button=$("run-yolo");
+  button.hidden=catalog.production!==true||!state.yolo_available;
+  button.disabled=button.hidden||!productionLink()||(joint()&&!positive);
+  button.title=!ready?"Mark a positive centre or choose a saved model first.":
+    joint()&&!positive?"Add a centre for "+target().name+" first.":
+    sizing?"Apply or cancel your diameter change first.":needsRefresh?"Resume updates before starting a run.":pending?"Waiting for scoring…":
+    joint()?"Choose the export cutoff and destination for "+target().name+".":
+    result?.info.preview_only?"Review the run settings for the saved YOLO weights.":
+    "Review the run source, cutoff and destination before starting.";
+  for(const name of tools){
+    press(name,name===tool);
+    $(name).disabled=name!=="inspect"&&!training();
+  }
+  const i=state.fields.indexOf(field),counts=new Map();
+  const trainingCount=state.fields.filter(f=>f.training).length;
+  for(const p of state.marks.concat(strokes))if(isActive(p))counts.set(p.field,(counts.get(p.field)||0)+1);
+  $("field").replaceChildren(...state.fields.map(f=>{
+    const n=counts.get(f.id)||0;
+    const opt=option(f.title+(n?" · "+plural(n,"label"):""),f.id);
+    opt.title=[f.title,f.uid,f.filename].filter(Boolean).join(" · ");
+    return opt;
+  }));
+  $("field").value=String(field.id);
+  $("field").title=[field.title,field.uid,field.filename].filter(Boolean).join(" · ");
+  showFieldIndex();showMicrograph(field);
+  $("prev").disabled=i===0;$("next").disabled=i===state.fields.length-1;
+  const following=state.fields[i+1];
+  put("next",!following?"Next image ›":following.training?"Next training image ›":"Next test image ›");
+  $("next").title=following?.title||"Last image";
+  put("field-role",training()?"Training":"Read-only");
+  $("field-role").hidden=training();
+  $("field-role").classList.toggle("warn",!training());
+  $("threshold").disabled=pending;
+  $("threshold").min=joint()?".01":"0";
+  $("threshold").value=cutoff();put("cutoff",fmt(cutoff(),2));
+  put("pick-caption",paused&&result?"Frozen suggestions":pending&&result?"Previous suggestions":"Suggestions");
+  put("np",batches.picks.length);put("na",batches.positive.length);put("nx",batches.negative.length);
+  press("hide",hidden);put("hide",hidden?"Show overlays":"Hide overlays");
+  $("hint").dataset.tool=tool;
+  put("hint",hidden?"Overlays hidden · Press H to restore":
+    joint()&&!visibleSpecies[activeSpecies]?"Active species hidden · Check the box beside its name to show overlays":
+    !training()&&pending?"Read-only test image · Drag to pan · Scroll to zoom":
+    !training()?"Read-only test image · Click to inspect · Drag to pan · Scroll to zoom":
+    tool==="positive"?"Click to add a centre · Hold Shift for several · Drag to pan · Esc to inspect":
+    tool==="negative"&&brushEnabled()?"Click to reject · Drag to paint background · Hold Shift for several · Esc cancels · Space-drag to pan":
+    tool==="negative"?"Click to mark a false positive · Hold Shift for several · Drag to pan · Esc to inspect":
+    pending?"Click or drag labels · Shift-click to add a centre · Drag empty space to pan":
+    "Shift-click suggestions to select several · Shift-click empty space to add a centre · Drag a pick to recenter");
+  canvas.style.cursor=space?"grab":sizing?"crosshair":tool==="inspect"?"default":"crosshair";
+  const calibration=field.bin?" · "+field.nativePixel+" Å/px native · "+field.bin+"× bin":"";
+  const size=diameterA()??Number((diameter()*state.pixel).toPrecision(10));
+  put("calibration",field.width+" × "+field.height+" · "+fmt(state.pixel,2)+" Å/px"+calibration+" · "+Number(size.toPrecision(8))+" Å diameter");
+  put("revision",counts.size+" of "+trainingCount+" training "+(trainingCount===1?"image":"images")+" labeled");
+  $("revision").title="YOLO uses labels across training images · "+catalog.device.toUpperCase();
+  put("timing",!state.yolo_available?"YOLO unavailable":paused?"Automatic updates paused":!ready?"Waiting for a positive label":
+    pending?"Updating…":scoreFailed?"Check server status":(result.info.preview_only?"Saved weights":(result.info.steps??0)+" steps")+
+    (result.info.model_id?" · Model "+result.info.model_id.slice(0,12):""));
+  $("timing").title=result?.info.model_id||"";
+  diameterUI();gallery();diagnostics();paint();
+}
+// Only Apply posts a new size. Navigation, marking, and scoring continue
+// to use the committed diameter until the edit succeeds.
+function diameterUI(){
+  const enabled=Number.isFinite(state.diameter_A),input=$("diameter");
+  $("diameter-controls").hidden=!enabled;
+  $("tool-slot").dataset.sizing=String(!!sizing);
+  $("hint").hidden=!!sizing;
+  $("diameter-actions").hidden=$("diameter-hint").hidden=!sizing;
+  if(!enabled)return;
+  const current=diameterA(),{initialDiameter_A:initial,minDiameter_A:min,maxDiameter_A:max}=state;
+  input.disabled=$("measure").disabled=!training();
+  input.min=min;input.max=max;
+  const range=Number(min.toPrecision(7))+"–"+Number(max.toPrecision(7))+" Å";
+  input.title=training()?(joint()?target().name:"Particle diameter")+" · "+range+" · "+state.diameterOrigin+" "+initial+" Å":
+    "Choose a training field to change the diameter";
+  press("measure",!!sizing);
+  if(!sizing)input.value=Number(current.toPrecision(12));
+  const value=input.valueAsNumber,valid=Number.isFinite(value)&&value>=min&&value<=max;
+  input.setAttribute("aria-invalid",String(!valid));
+  const changed=Math.abs(value-current)>1e-11*current;
+  $("apply-diameter").disabled=!training()||!valid||!changed||!!drag;
+  $("default-diameter").title="Preview the initial diameter · "+state.diameterOrigin+" "+initial+" Å";
+  if(!sizing)return;
+  $("diameter-hint").dataset.invalid=String(!valid);
+  put("diameter-hint",!valid?"Enter a diameter within "+range+" or drag across another particle.":
+    sizing.line||changed?"Preview "+value+" Å · Current "+Number(current.toPrecision(8))+" Å · Apply or drag again · Esc cancels":
+    "Drag edge to edge across a particle · Scroll to zoom · Space-drag to pan · Esc cancels");
+}
+function sizePreview(value){
+  if(changing||!training()||!Number.isFinite(state.diameter_A))return;
+  const start=!sizing;
+  sizing={};drag=hover=null;clearSelection();
+  if(value!==undefined)$("diameter").value=value;
+  if(start)controls();
+  else{diameterUI();paint();}
+}
+function cancelSize(){
+  sizing=drag=hover=null;
+  controls();
+}
+function measure(a,p){
+  const b={x:clamp(p.x,0,field.width),y:clamp(p.y,0,field.height)};
+  const length=distance(a,b)*state.pixel;
+  sizing.line={a,b};
+  $("diameter").value=+length.toFixed(1);
+  diameterUI();paint();
+}
+function diagnostics(){
+  put("result-title",joint()?"Joint YOLO":"YOLO");
+  put("above",currentSuggestions()?plural(above.length,"peak"):"");
+  const note=!state.yolo_available?state.yolo_reason||"Install YOLO on this server to train a detector.":
+    joint()?"Choose a species or press 1–"+state.species.length+" to label it and set its cutoff. Dashed rings show other species. Rejections and painted areas apply only to the active species.":
+    state.start_model&&!positives()?"Accept or mark a centre to fine-tune the saved detector."+
+      (result?.info.ranking?.includes("P")?" Individual rejections can already refine the combined ranking.":""):
+    state.start_model&&state.start_model===state.pretrained_id?"Fine-tuning from the curated picks. Each update starts from the saved model and uses your current labels.":
+    "Mark clear centres to fine-tune YOLO. Click or paint false positives to teach it what to avoid."+
+    (result?.info.junk_fields?" CryoSPARC junk masks provide weak negatives on "+plural(result.info.junk_fields,"training image")+".":"")+
+    (catalog.device.toLowerCase().startsWith("cpu")?" Updates can be slow on CPU.":"");
+  const batch=catalog.production!==true||!result?.info?.model_id||result.version!==state.version?"":
+    joint()?" Run YOLO exports one species at a time.":" Run YOLO uses this model with a separate export cutoff.";
+  put("result-note",note+batch+(available>displayLimit?" Showing "+displayLimit+" of "+available+" suggestions.":""));
+  $("model-details").hidden=result?.version!==state.version;
+  if(result){
+    const children=[];
+    for(const [key,value] of Object.entries(result.info)){
+      if(joint()&&key==="diameter_A")continue;
+      if(joint()&&key==="species_stats"){
+        value.forEach((stats,i)=>{
+          const title=document.createElement("dt"),desc=document.createElement("dd");
+          title.textContent=state.species[i].name+" · "+fmt(state.species[i].diameter_A)+" Å";
+          title.style.color=speciesColors[i];
+          desc.textContent=plural(stats.positives,"centre")+" · "+stats.negatives+" rejected · "+plural(stats.strokes,"stroke");
+          children.push(title,desc);
+        });
+        continue;
+      }
+      const title=document.createElement("dt"),desc=document.createElement("dd");
+      title.textContent=key.replaceAll("_"," ");
+      desc.textContent=typeof value==="number"&&!Number.isInteger(value)?fmt(value,4):
+        Array.isArray(value)?value.map(x=>Number.isFinite(x)?fmt(x,4):String(x)).join(", "):
+        typeof value==="object"?JSON.stringify(value):String(value);
+      children.push(title,desc);
+    }
+    $("details").replaceChildren(...children);
+  }
+}
+function crop(tile,p,cross=true,factor=1.7,image=img){
+  const c=tile.getContext("2d"),w=tile.width,span=factor*diameter(),k=w/span;
+  const x0=p.x-span/2,y0=p.y-span/2,x=Math.max(0,x0),y=Math.max(0,y0);
+  const sw=Math.min(x0+span,image.naturalWidth)-x,sh=Math.min(y0+span,image.naturalHeight)-y;
+  c.fillStyle="#4b5963";c.fillRect(0,0,w,w);
+  c.imageSmoothingQuality="high";
+  if(sw>0&&sh>0)c.drawImage(image,x,y,sw,sh,(x-x0)*k,(y-y0)*k,sw*k,sh*k);
+  if(cross){
+    c.beginPath();
+    for(const dir of [-1,1]){
+      c.moveTo(w/2,w/2+dir*w*.3);c.lineTo(w/2,w/2+dir*w*.4);
+      c.moveTo(w/2+dir*w*.3,w/2);c.lineTo(w/2+dir*w*.4,w/2);
+    }
+    c.lineWidth=7;c.strokeStyle="#28200a";c.stroke();
+    c.lineWidth=3.5;c.strokeStyle=palette.selected;c.stroke();
+  }
+}
+function gallery(){
+  const list=batches[source],p=selected(),start=pageStart();
+  const cc=source==="picks"?matchingScores():null;
+  const adjusted=source==="picks"&&usesCombined();
+  rankingUI();
+  $("similar-bar").hidden=!similar;
+  if(similar){
+    const ref=similar.example;
+    crop($("similar-image"),ref,false,cropWidth,ref.field===field.id?img:similar.image);
+    put("similar-title",ccJob?"Finding similar…":"Example · "+similar.title);
+    $("similar-image").title="Example from "+similar.title+" · "+fmt(ref.x)+", "+fmt(ref.y)+" px";
+    $("similar-title").title=$("similar-image").title;
+  }
+  $("gallery").toggleAttribute("data-cc",!!cc);
+  $("gallery").toggleAttribute("data-compact",columns>=5);
+  const canGroup=source==="picks"&&training()&&!sizing&&reviewableSuggestions();
+  const picking=canGroup&&chosen!==null;
+  const group=picking&&(chosen.size!==1||!chosen.has(p));
+  const empty=picking&&!chosen.size;
+  const visible=list.slice(start,start+perPage);
+  const elsewhere=picking?chosen.size-visible.filter(item=>chosen.has(item)).length:0;
+  const pending=awaitingSuggestions(),paused=pending&&source==="picks";
+  $("gallery").setAttribute("aria-busy",String(paused||!!ccJob&&source==="picks"));
+  $("selection").dataset.paused=String(paused);
+  const names={picks:updatesPaused()&&result?"Frozen suggestions":pending&&result?"Previous suggestions":"Suggestions",positive:"Positive",negative:"Negative"};
+  $("source").replaceChildren(...Object.keys(names).map(k=>option(names[k]+" · "+batches[k].length,k)));
+  $("source").value=source;
+  $("source").options[0].disabled=pending;
+  $("order").disabled=paused||source!=="picks";
+  $("pages").hidden=list.length<=perPage;
+  $("page-prev").disabled=$("back").disabled=paused||start===0;
+  $("page-next").disabled=$("forward").disabled=paused||start+perPage>=list.length;
+  $("focus").disabled=paused||!p;
+  put("range",p?(index+1)+" / "+list.length:"");
+  const cells=visible.map((item,k)=>{
+    const i=start+k,b=document.createElement("button"),tile=document.createElement("canvas");
+    tile.width=tile.height=192;crop(tile,item,false,cropWidth);
+    const rank=document.createElement("span"),dot=document.createElement("b");
+    b.style.setProperty("--state",colorFor(source));b.className="tile";
+    rank.textContent=cc?"CC "+fmt(cc.get(item),2):
+      adjusted?fmt(item.combined??item.score,2):
+      source==="picks"?fmt(item.score,2):(source==="positive"?"+":"×")+(i+1);
+    rank.toggleAttribute("data-unadjusted",adjusted&&!Number.isFinite(item.combined));
+    rank.hidden=source==="picks"&&!$("tile-scores").checked;
+    b.disabled=paused;b.tabIndex=i===index?0:-1;
+    b.setAttribute("aria-current",String(!paused&&i===index));
+    b.title=names[source]+" · "+fmt(item.x)+", "+fmt(item.y)+" px";
+    if(joint())b.title=target().name+" · "+b.title;
+    if(cc)b.title+=" · Rotational CC "+fmt(cc.get(item),4);
+    if(source==="picks"&&(joint()||typeof result?.info?.ranking==="string"))
+      b.title+=" · "+particleScores(item);
+    b.setAttribute("aria-label",b.title);
+    if(canGroup){
+      b.setAttribute("aria-pressed",String(picking?chosen.has(item):i===index));
+      if(chosen?.has(item))b.dataset.chosen="";
+      b.setAttribute("aria-keyshortcuts","Space");
+      b.title+=" · Shift-click or press Space to add or remove this suggestion";
+    }
+    b.append(tile,rank,dot);b.onclick=e=>select(source,i,e.shiftKey);
+    return b;
+  });
+  $("gallery").replaceChildren(...cells);
+  $("review-options").hidden=!hasDetector()&&!batches.negative.length;
+  $("actions").hidden=!p||!training();
+  $("review-note").hidden=!p;
+  $("empty").hidden=!!p;
+  if(!p){
+    const needs=!hasDetector()||(joint()&&!positives());
+    put("empty-title",source!=="picks"?"No labels in this group":
+      ccJob?"Ranking "+plural(available,"suggestion")+"…":
+      !state.yolo_available?"YOLO unavailable":needs?(joint()?"Mark a centre for "+target().name:"Mark your first particle"):scoreFailed?"Unable to score":
+      updatesPaused()&&!result?"Updates paused":pending?"Updating suggestions…":"No more suggestions");
+    put("empty-text",source!=="picks"?"Switch to Suggestions to review model picks.":
+      ccJob?"Checking 64 rotations per particle.":
+      !state.yolo_available?"You can still edit, save and export labels.":scoreFailed?"Check the error message and reload to retry.":
+      needs?(training()?"Choose Add centres and click a clear particle"+(!$("example").hidden?", or use Add example.":"."):"Open a training field and mark a centre."):
+      updatesPaused()&&!result?"Resume updates to see suggestions for this image.":
+      pending?"You can keep marking centres while the model updates.":
+      exclusive&&excludedByGap?"Try a smaller score gap or turn off Exclusive species.":
+      "Lower the cutoff or open another field.");
+  }
+  $("selection").hidden=!p;
+  $("loupe").disabled=group||paused||!training()||!!sizing;
+  $("loupe").title=group?"Select one suggestion to recenter it":paused?"Previous suggestion":training()?"Click a new centre in this crop":"Read-only crop";
+  $("remove").disabled=!!sizing;
+  $("remove").hidden=!p?.kind||!training();
+  const move=$("move-species");
+  move.hidden=!joint()||p?.kind!=="positive"||!training();
+  move.disabled=!!sizing;
+  if(!move.hidden){
+    const placeholder=option("Move to species…","");placeholder.disabled=true;
+    move.replaceChildren(placeholder,...state.species.flatMap((s,i)=>i===activeSpecies?[]:[option(s.name,i)]));
+    move.value="";
+  }
+  $("find-similar").hidden=!state.yolo_available||!hasDetector();
+  $("find-similar").disabled=!!sizing||!p||group||!reviewableSuggestions();
+  $("find-similar").title=group?"Select a single example first":
+    "Use this crop to rank suggestions by rotational correlation. No labels change.";
+  $("recenter-hint").hidden=paused||!training()||!!sizing;
+  if(p){
+    crop($("crop"),p,true,cropWidth);
+    put("name",picking?chosen.size+" selected"+(elsewhere?" · "+elsewhere+" on other pages":""):
+      p.kind?names[p.kind]+" label":"Suggestion "+(index+1));
+    put("score",p.origin?p.origin.endpoint+" · "+(p.origin.alignment==="stored"?"stored centres":p.origin.alignment+" shifts"):
+      p.kind?"Training label":(picking&&!chosen.has(p)?"Preview only · ":"")+
+      (cc?"CC "+fmt(cc.get(p),3)+" · ":"")+particleScores(p));
+    put("xy",fmt(p.x)+", "+fmt(p.y)+" px");
+    put("recenter-hint",group?"Shift-click or Space to toggle · Esc for single review":p.kind?"Click the crop to move this label":"Click the crop to recenter and accept");
+  }
+  put("accept-label",group?"✓ Accept "+chosen.size:"✓ Accept");
+  $("accept").title=group?"Accept all selected centres in one edit":"Accept as a positive centre";
+  $("accept").disabled=empty||paused||!!sizing||!p||!training()||p.kind==="positive";
+  put("reject-label",group?"× Reject "+chosen.size:"× Reject");
+  $("reject").title=group?"Label all selected suggestions as negatives in one edit":"Label as a negative";
+  $("reject").disabled=empty||paused||!!sizing||!p||!training()||p.kind==="negative";
+  $("skip").disabled=group||paused||!p||list.length<2;
+  put("review-note",paused?"Keep labeling on the image. Review resumes when YOLO finishes.":
+    !training()?"Test fields are read-only. Skip adds no labels.":
+    source!=="picks"?"Reclassify, recenter or remove the selected mark.":
+    empty?"Press Space or Shift-click to select a suggestion.":
+    group?"A accepts and X rejects the checked picks across all pages. Undo reverses the whole edit.":
+    cc?"Higher CC means a closer visual match. Lower the YOLO cutoff to search more suggestions.":
+    $("order").value==="diverse"?"Varied crops first. Shift-click boxes to select several.":
+    $("order").value==="uncertain"?"Scores closest to the cutoff first. Shift-click boxes to select several.":
+    "Arrows move the preview. Hold Shift to cross page edges. Space or Shift-click toggles a suggestion.");
+}
+function particleScores(p){
+  const raw="YOLO "+fmt(p.score,4);
+  if(joint()&&Number.isFinite(p.score_gap))return raw+" · Gap "+(p.score_gap>0?"+":"")+fmt(p.score_gap,3);
+  if(!Number.isFinite(p.combined))return raw+(usesCombined()?" · Unadjusted":"");
+  const combined="Combined "+fmt(p.combined,4);
+  return usesCombined()?combined+" · "+raw:raw+" · "+combined;
+}
+function select(key,i,toggle=false,origin="tile"){
+  const list=batches[key],item=list[i];
+  if(changing||!item||(key==="picks"&&!reviewableSuggestions()))return;
+  const group=key==="picks"&&training()&&!sizing;
+  if(group&&toggle&&source===key&&chosen){
+    if(!chosen.delete(item))chosen.add(item);
+    else if(chosen.size&&origin!=="keyboard"){
+      // Pointer selection follows a remaining check. Space stays on the same tile.
+      const start=pageStart(i);
+      const remaining=list.slice(start,start+perPage).findIndex(p=>chosen.has(p));
+      if(remaining!==-1)i=start+remaining;
+    }
+  }else chosen=group?new Set([item]):null;
+  source=key;
+  browse(i,origin!=="canvas");
+}
+function focusPreview(){
+  $("gallery").querySelector('[aria-current="true"]')?.focus({preventScroll:true});
+}
+function browse(i,focus=true){
+  if(changing||!batches[source][i]||(source==="picks"&&!reviewableSuggestions()))return;
+  index=i;hidden=false;scoreAnchor=selected();
+  $("show-"+source).checked=true;
+  if(joint()&&!visibleSpecies[activeSpecies]){
+    visibleSpecies[activeSpecies]=true;rememberSpecies();controls();
+    if(focus)focusPreview();
+    return;
+  }
+  gallery();paint();
+  if(focus)focusPreview();
+}
+function turnPage(step,keepRow=false){
+  const start=pageStart()+perPage*step;
+  if(!batches[source][start])return focusPreview();
+  if(!keepRow)return browse(start);
+  // Enter from the opposite edge. A short final page may lack the lower row.
+  const rowStart=index-index%columns+step*perPage;
+  const target=rowStart+(step<0?columns-1:0);
+  browse(batches[source][target]?target:start);
+}
+function movePreview(key,shift){
+  const col=index%columns;
+  if(key==="arrowleft"&&col===0)return shift?turnPage(-1,true):focusPreview();
+  if(key==="arrowright"&&col===columns-1)return shift?turnPage(1,true):focusPreview();
+  const delta={arrowleft:-1,arrowright:1,arrowup:-columns,arrowdown:columns}[key];
+  const target=index+delta;
+  if(pageStart(target)===pageStart()&&batches[source][target])browse(target);
+  else focusPreview();
+}
+function skip(){
+  if(changing||$("skip").disabled)return;
+  if(source!=="picks")return browse((index+1)%batches[source].length);
+  const key=skipKey(),passed=skips.get(key)||[];
+  const list=batches.picks;
+  const [p]=list.splice(index,1);
+  list.push(p);
+  passed.push(p);
+  if(passed.length>displayLimit)passed.shift();
+  skips.set(key,passed);
+  clearSelection();
+  browse(index===list.length-1?0:index);
+}
+function mark(kind,p,old=null,advance=false,shift=false){
+  if((changing&&!shift)||!training()||!p||!inImage(p))return;
+  if(old&&!old.kind&&(!reviewableSuggestions()||!batches.picks.includes(old)))return;
+  const args={field:field.id,x:p.x,y:p.y,kind};
+  if(shift)return saveShiftEdit("add",args);
+  if(old?.kind)args.index=old.i;
+  const anchor=advance?null:{...p,kind};
+  edit("add",args,anchor);
+}
+function classify(kind){
+  if(!selected()||selected().kind===kind)return;
+  if(chosen){
+    if(!chosen.size||source!=="picks"||!reviewableSuggestions()||!training())return;
+    if(chosen.size===1){
+      const item=chosen.values().next().value;
+      return mark(kind,item,item,true);
+    }
+    const indices=[];
+    result.picks.forEach((p,i)=>{if(chosen.has(p))indices.push(i);});
+    if(indices.length!==chosen.size)return alertUser("Suggestions changed. Select the centres again.");
+    const args={field:field.id,model_id:result.info.model_id,input:result.input,indices};
+    if(!currentSuggestions())args.frozen_version=pausedVersion;
+    return edit(kind==="negative"?"reject":"accept",args);
+  }
+  mark(kind,selected(),selected(),true);
+}
+function setTool(name){
+  if(changing||!state||sizing||(!training()&&name!=="inspect"))return;
+  tool=name;
+  drag=hover=brushTip=null;hidden=false;
+  if(joint()&&name!=="inspect")visibleSpecies[activeSpecies]=true;
+  if(name==="positive"||name==="negative")$("show-"+name).checked=true;
+  controls();
+}
+function saveJSON(){
+  if(changing||!state||$("export").disabled)return;
+  const pinned=state.marks.filter(p=>isActive(p)&&p.field===field.id&&p.kind==="positive");
+  const record={schema:1,state:{...state,model_library:undefined},field:field.id,uid:field.uid,engine,threshold:cutoff(),
+    input:modelInput,display:displayed,
+    coordinates:"Display pixels measured from the top left corner",
+    info:result?.info||null,ms:result?.ms??null,
+    raw_picks:above,reviewed_picks:[...pinned,...unreviewed],
+    review_rule:"Manual positives plus model peaks at or above cutoff, excluding peaks within 0.25 diameter of any mark."};
+  if(joint()){
+    record.species=activeSpecies;
+    record.target=target();
+    record.review_rule="Only the selected species is included in raw_picks and reviewed_picks. The state includes labels for all species. "+record.review_rule;
+    if(exclusive){
+      record.min_score_gap=minScoreGap;
+      record.review_rule+=" Model picks must beat all competing species by at least the selected score gap. Ties are excluded.";
+    }
+  }
+  if(fieldStrokes().length)record.review_rule+=" Painted areas also exclude peaks unless within 0.5 diameter of a positive centre.";
+  if(field.bin){
+    // Local files use integer area bins. The same upper-left edge is the
+    // origin for both grids, even if the final bin at an edge is incomplete.
+    const bins=new Map(state.fields.map(f=>[f.id,f.bin]));
+    const nativePoint=p=>{
+      const k=bins.get(p.field??field.id);
+      return {...p,x:p.x*k,y:p.y*k};
+    };
+    record.native={coordinates:"Native pixels from the upper-left corner",field:field.id,uid:field.uid,
+      filename:field.filename,shape:field.nativeShape,pixel:field.nativePixel,bin:field.bin,
+      raw_picks:above.map(nativePoint),reviewed_picks:record.reviewed_picks.map(nativePoint),
+      strokes:(state.strokes||[]).map(s=>{
+        const k=bins.get(s.field);
+        return {...s,radius:k*s.radius,points:s.points.map(([x,y])=>[k*x,k*y])};
+      }),
+      marks:state.marks.map(nativePoint),regions:(state.regions||[]).map(b=>{
+        const k=bins.get(b.field);
+        return {...b,x0:b.x0*k,x1:b.x1*k,y0:b.y0*k,y1:b.y1*k};
+      })};
+  }
+  const anchor=document.createElement("a");
+  anchor.href=URL.createObjectURL(new Blob([JSON.stringify(record,null,2)+"\n"],{type:"application/json"}));
+  anchor.download=state.sample+"-"+engine+(joint()?"-species-"+(activeSpecies+1):"")+"-field-"+field.id+".json";anchor.click();
+  setTimeout(()=>URL.revokeObjectURL(anchor.href),5000);
+}
+// Screen positions are in CSS pixels. A display pixel at column j spans
+// [j,j+1), so the camera and crop use the same continuous image coordinates.
+const scale=()=>Math.min(width/field.width,height/field.height)*zoom;
+const project=p=>[width/2+pan[0]+(p.x-field.width/2)*scale(),height/2+pan[1]+(p.y-field.height/2)*scale()];
+const imagePoint=([x,y])=>({x:field.width/2+(x-pan[0]-width/2)/scale(),y:field.height/2+(y-pan[1]-height/2)/scale()});
+function screen(e){
+  const r=canvas.getBoundingClientRect();
+  return [e.clientX-r.left,e.clientY-r.top];
+}
+function boundPan(){
+  if(!field)return;
+  for(let i=0;i<2;i++){
+    const m=Math.max(0,((i?field.height:field.width)*scale()-(i?height:width))/2);
+    pan[i]=clamp(pan[i],-m,m);
+  }
+}
+function fit(){zoom=1;pan=[0,0];brushTip=null;paint();}
+function magnify(factor,at=[width/2,height/2]){
+  if(!img)return;
+  brushTip=null;
+  const old=zoom;
+  zoom=clamp(old*factor,1,24);
+  pan=pan.map((v,i)=>{
+    const d=at[i]-(i?height:width)/2;
+    return d+(v-d)*zoom/old;
+  });
+  boundPan();paint();
+}
+function focusAt(p,w,h){
+  brushTip=null;
+  zoom=clamp(Math.min(width/w,height/h)/(scale()/zoom),1,24);
+  pan=[(field.width/2-p.x)*scale(),(field.height/2-p.y)*scale()];
+  boundPan();paint();
+}
+function paint(){
+  if(!painting){painting=true;requestAnimationFrame(draw);}
+}
+// Draw coverage once at a uniform opacity so that overlaps do not darken
+// the image. Punch out the union of protected discs, even if centres are hidden.
+const brushLayer=document.createElement("canvas");
+let brushTip=null,pendingStroke=null;
+function paintBrush(k,left,top,queued){
+  const saved=$("show-negative").checked?fieldStrokes():[];
+  for(const item of queued)if(item.op==="stroke")saved.push(item.args);
+  const draft=drag?.brush&&drag.moved?drag.brush:pendingStroke;
+  const tip=tool==="negative"&&brushEnabled()&&!space&&!sizing&&!changing&&
+    (!drag||drag.brush)&&$("show-negative").checked?brushTip:null;
+  if(!saved.length&&!draft&&!tip)return;
+  if(brushLayer.width!==canvas.width||brushLayer.height!==canvas.height){
+    brushLayer.width=canvas.width;brushLayer.height=canvas.height;
+  }
+  const c=brushLayer.getContext("2d");
+  c.resetTransform();c.clearRect(0,0,brushLayer.width,brushLayer.height);
+  c.setTransform(dpr*k,0,0,dpr*k,dpr*left,dpr*top);
+  c.lineJoin=c.lineCap="round";
+  c.globalCompositeOperation="source-over";
+  for(const s of draft?[...saved,draft]:saved){
+    c.strokeStyle=s===draft?"#ff4d66":"#f01a3a";
+    c.lineWidth=2*s.radius;c.beginPath();
+    for(const [x,y] of s.points)c.lineTo(x,y);
+    c.stroke();
+  }
+  if(tip&&inImage(tip)){
+    c.beginPath();c.arc(tip.x,tip.y,brushRadius(),0,Math.PI*2);
+    c.strokeStyle="#ff0027";c.lineWidth=2.5/k;c.stroke();
+  }
+  c.globalCompositeOperation="destination-out";
+  const protectedCentres=batches.positive.concat(queued.filter(item=>item.args.kind==="positive").map(item=>item.args));
+  for(const p of protectedCentres){
+    c.beginPath();c.arc(p.x,p.y,.5*diameter(),0,Math.PI*2);c.fill();
+  }
+  ctx.save();ctx.resetTransform();ctx.globalAlpha=.38;ctx.drawImage(brushLayer,0,0);ctx.restore();
+}
+function draw(){
+  painting=false;
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.fillStyle="#070d13";ctx.fillRect(0,0,width,height);
+  if(!img)return;
+  put("zoom",zoom.toFixed(1)+"×");
+  const k=scale(),[left,upper]=project({x:0,y:0});
+  ctx.imageSmoothingEnabled=k<3;
+  ctx.drawImage(img,left,upper,field.width*k,field.height*k);
+  if(hidden&&!sizing)return;
+  const radius=Math.max(5,diameter()*k*.5);
+  ctx.save();ctx.beginPath();ctx.rect(left,upper,field.width*k,field.height*k);ctx.clip();
+  ctx.lineCap="round";ctx.lineJoin="round";
+  function stroke(color,w=1.8,dashed=false){
+    if(dashed)ctx.setLineDash([6,4]);
+    ctx.strokeStyle="#071115bd";ctx.lineWidth=w+2;ctx.stroke();
+    ctx.strokeStyle=color;ctx.lineWidth=w;ctx.stroke();
+    if(dashed)ctx.setLineDash([]);
+  }
+  if(sizing?.line){
+    const {a,b}=sizing.line,[x,y]=project(a),[u,v]=project(b);
+    const shade=$("diameter").validity.valid?palette.accent:palette.negative;
+    ctx.beginPath();ctx.arc((x+u)/2,(y+v)/2,distance(a,b)*k/2,0,2*Math.PI);stroke(shade,2);
+    ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(u,v);stroke(shade,1.5,true);
+    for(const [cx,cy] of [[x,y],[u,v]]){
+      ctx.beginPath();ctx.arc(cx,cy,3,0,2*Math.PI);ctx.fillStyle=shade;ctx.fill();
+    }
+    const text=$("diameter").value+" Å";
+    ctx.font="600 13px -apple-system, sans-serif";
+    const w=ctx.measureText(text).width+14;
+    const tx=clamp(u+12,2,width-w-2),ty=clamp(v-33,2,height-26);
+    ctx.fillStyle="#071115eb";ctx.fillRect(tx,ty,w,23);
+    ctx.fillStyle=shade;ctx.fillText(text,tx+7,ty+16);
+    ctx.restore();return;
+  }
+  if(hidden){ctx.restore();return;}
+  const queued=shiftBatch?.queue||[];
+  if(joint()&&!solo){
+    for(const group of contextSpecies){
+      if(!visibleSpecies[group.id])continue;
+      const r=Math.max(5,diameter(group.id)*k*.5);
+      for(const key of ["picks","positive","negative"]){
+        if(!$("show-"+key).checked)continue;
+        ctx.globalAlpha=key==="picks"&&!reviewableSuggestions() ? .2 : .7;
+        for(const p of group[key]){
+          const [x,y]=project(p);
+          if(x<-r||x>width+r||y<-r||y>height+r)continue;
+          ctx.beginPath();
+          if(key==="negative"){
+            const a=r*.57;
+            ctx.moveTo(x-a,y-a);ctx.lineTo(x+a,y+a);
+            ctx.moveTo(x-a,y+a);ctx.lineTo(x+a,y-a);
+          }else ctx.arc(x,y,r,0,Math.PI*2);
+          stroke(speciesColors[group.id],1.4,key!=="negative");
+          if(key==="positive"){
+            const a=clamp(r*.28,3,8);
+            ctx.beginPath();ctx.moveTo(x-a,y);ctx.lineTo(x+a,y);ctx.moveTo(x,y-a);ctx.lineTo(x,y+a);
+            stroke(speciesColors[group.id]);
+          }
+        }
+      }
+    }
+    ctx.globalAlpha=1;
+  }
+  if(joint()&&!visibleSpecies[activeSpecies]){ctx.restore();return;}
+  paintBrush(k,left,upper,queued);
+  for(const key of ["picks","positive","negative"]){
+    if(!$("show-"+key).checked)continue;
+    ctx.globalAlpha=key==="picks"&&!reviewableSuggestions()? .32:1;
+    const points=queued.length&&key!=="picks"?
+      batches[key].concat(queued.filter(item=>item.args.kind===key).map(item=>item.args)):batches[key];
+    for(const p of points){
+      if(drag?.moved&&drag.mode==="move"&&drag.item===p)continue;
+      const [x,y]=project(p);
+      if(x<-radius||x>width+radius||y<-radius||y>height+radius)continue;
+      ctx.beginPath();
+      if(key==="negative"){
+        const arm=radius*.57;
+        ctx.moveTo(x-arm,y-arm);ctx.lineTo(x+arm,y+arm);
+        ctx.moveTo(x-arm,y+arm);ctx.lineTo(x+arm,y-arm);
+      }else{
+        ctx.arc(x,y,radius,0,Math.PI*2);
+        if(key==="positive"){
+          const a=clamp(radius*.28,3,8);
+          ctx.moveTo(x-a,y);ctx.lineTo(x+a,y);ctx.moveTo(x,y-a);ctx.lineTo(x,y+a);
+        }
+      }
+      const grouped=key==="picks"&&chosen?.has(p);
+      stroke(grouped?palette.selected:colorFor(key),grouped?2.8:key==="picks"?1.65:2.25);
+    }
+  }
+  ctx.globalAlpha=1;
+  if(drag?.moved&&drag.mode==="move"){
+    const [x,y]=drag.at;
+    ctx.beginPath();ctx.arc(x,y,radius,0,Math.PI*2);stroke(palette[drag.item.kind||"positive"],2);
+  }else for(const p of [hover,selected()]){
+    if(!p||(!p.kind&&!reviewableSuggestions())||!$("show-"+(p.kind||"picks")).checked)continue;
+    const [x,y]=project(p),r=1.22*radius;
+    ctx.beginPath();
+    for(const a of [-1,1])for(const b of [-1,1]){
+      ctx.moveTo(x+r*a*.5,y+r*b);ctx.lineTo(x+r*a,y+r*b);ctx.lineTo(x+r*a,y+r*b*.5);
+    }
+    stroke(p!==selected()?"#fff":chosen&&!chosen.has(p)?palette.blue:palette.selected,2);
+  }
+  ctx.restore();
+}
+new ResizeObserver(()=>{
+  const rect=canvas.getBoundingClientRect();
+  width=rect.width;height=rect.height;dpr=Math.min(3,window.devicePixelRatio||1);
+  canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr);
+  boundPan();paint();
+}).observe(canvas);
+function hit(at){
+  if(joint()&&!visibleSpecies[activeSpecies])return null;
+  const p=imagePoint(at);
+  let best=Math.max(diameter()*.48,7/scale()),found=null;
+  for(const key of ["positive","negative","picks"]){
+    if(!$("show-"+key).checked||(key==="picks"&&!reviewableSuggestions()))continue;
+    for(const m of batches[key]){
+      const d=distance(m,p);if(d<best){found=m;best=d;}
+    }
+  }
+  return found;
+}
+// Sample small bends at screen resolution. A very long gesture thins
+// earlier samples gradually, preserving the start and the final endpoint.
+function addBrushPoint(d,p,final=false){
+  const x=clamp(+p.x.toFixed(2),0,field.width-.01),y=clamp(+p.y.toFixed(2),0,field.height-.01);
+  const points=d.brush.points,prev=points.at(-1);
+  if(prev){
+    const gap=Math.hypot(x-prev[0],y-prev[1]);
+    if(!gap||(!final&&gap<d.spacing))return;
+  }
+  if(points.length===4096){
+    d.brush.points=points.filter((_,i)=>i%2===0);
+    d.spacing*=2;
+  }
+  d.brush.points.push([x,y]);
+}
+canvas.onwheel=e=>{
+  e.preventDefault();
+  if(!drag)magnify(Math.exp(-clamp(e.deltaY,-150,150)*.003),screen(e));
+};
+canvas.onpointerdown=e=>{
+  if(!img||drag||e.button>1)return;
+  if(!e.shiftKey)releaseShift();
+  if(changing&&(!savingShiftEdits()||!e.shiftKey))return;
+  canvas.focus({preventScroll:true});
+  const start=screen(e),p=imagePoint(start),panOnly=space||(hidden&&!sizing)||e.button===1;
+  let mode=panOnly?"pan":sizing?"measure":tool,item=null;
+  const brush=mode==="negative"&&brushEnabled()&&training();
+  if((mode==="measure"||brush)&&!inImage(p))return;
+  if(mode==="inspect")item=hit(start);
+  if(mode==="inspect"&&training()&&e.shiftKey){
+    mode=item&&!item.kind?"toggle":"positive";
+  }else if(item&&training())mode="move";
+  const shift=e.shiftKey&&training()&&(mode==="positive"||mode==="negative");
+  if(shift&&shiftBatch)shiftBatch.held=true;
+  canvas.setPointerCapture(e.pointerId);
+  drag={id:e.pointerId,start,at:start,anchor:p,pan,mode,item,moved:false,shift};
+  brushTip=null;
+  if(brush){
+    drag.brush={field:field.id,radius:brushRadius(),points:[]};
+    drag.spacing=Math.min(diameter()*.08,1.5/scale());
+    addBrushPoint(drag,p);brushTip=p;
+  }
+  hover=null;
+  paint();
+};
+canvas.onpointermove=e=>{
+  if(!img||(changing&&!savingShiftEdits()))return;
+  const at=screen(e);
+  if(!drag){
+    if(sizing){canvas.style.cursor=space?"grab":"crosshair";return;}
+    if(training()&&!hidden&&tool==="negative"&&brushEnabled()){
+      canvas.style.cursor=space?"grab":"crosshair";
+      brushTip=imagePoint(at);paint();return;
+    }
+    const found=tool==="inspect"&&!hidden&&!space?hit(at):null;
+    if(hover!==found){hover=found;paint();}
+    canvas.style.cursor=space||hidden?"grab":tool==="inspect"?
+      found?(training()?"move":"pointer"):"grab":"crosshair";
+    return;
+  }
+  if(drag.id!==e.pointerId)return;
+  drag.at=at;
+  if(Math.hypot(at[0]-drag.start[0],at[1]-drag.start[1])>3)drag.moved=true;
+  if(drag.brush){
+    if(!(e.buttons&1)){drag=brushTip=null;finishShift();paint();return;}
+    brushTip=imagePoint(at);
+    const samples=e.getCoalescedEvents?.()||[];
+    for(const sample of samples){
+      const pos=screen(sample);
+      if(Math.hypot(pos[0]-drag.start[0],pos[1]-drag.start[1])>3)drag.moved=true;
+      if(drag.moved)addBrushPoint(drag,imagePoint(pos));
+    }
+    if(drag.moved){
+      addBrushPoint(drag,brushTip);
+    }
+    paint();return;
+  }
+  if(!drag.moved)return;
+  if(drag.mode==="measure")return measure(drag.anchor,imagePoint(at));
+  if(drag.mode!=="move"){
+    canvas.style.cursor="grabbing";
+    pan=drag.pan.map((v,i)=>v+at[i]-drag.start[i]);
+    boundPan();
+  }
+  paint();
+};
+canvas.onpointerup=e=>{
+  if(!drag||drag.id!==e.pointerId)return;
+  const last=drag,at=screen(e),p=imagePoint(at);
+  drag=null;paint();
+  // Include a final stroke even when Shift went up before the mouse button.
+  const shift=last.shift&&(e.shiftKey||!!shiftBatch);
+  try{completeGesture(last,at,p,e.button,shift);}
+  finally{if(!e.shiftKey)releaseShift();else finishShift();}
+};
+function completeGesture(last,at,p,button,shift){
+  if(last.mode==="measure"&&sizing&&last.moved)return measure(last.anchor,p);
+  if(sizing){diameterUI();return;}
+  if((changing&&!shift)||last.mode==="pan")return;
+  if(last.brush){
+    brushTip=null;
+    if(button!==0||!training()||last.brush.field!==field.id)return;
+    if(!last.moved&&Math.hypot(at[0]-last.start[0],at[1]-last.start[1])<=3)
+      return mark("negative",p,null,true,shift);
+    addBrushPoint(last,p,true);
+    if(last.brush.points.length<2)return;
+    if(shift)return saveShiftEdit("stroke",last.brush);
+    pendingStroke=last.brush;
+    return edit("stroke",pendingStroke).finally(()=>{pendingStroke=null;paint();});
+  }
+  if(last.moved){
+    if(last.mode==="move")mark(last.item.kind||"positive",p,last.item);
+    return;
+  }
+  if(last.mode==="positive"||last.mode==="negative")return mark(last.mode,p,null,true,shift);
+  if(last.item){
+    const key=last.item.kind||"picks";
+    return select(key,batches[key].indexOf(last.item),last.mode==="toggle","canvas");
+  }
+}
+canvas.onpointerleave=()=>{hover=brushTip=null;paint();};
+canvas.onpointercancel=canvas.onlostpointercapture=e=>{
+  if(e.pointerId===drag?.id){drag=brushTip=null;finishShift();if(sizing)diameterUI();paint();}
+};
+$("gallery-display").onclick=()=>{
+  const panel=$("gallery-settings");
+  panel.hidden=!panel.hidden;
+  $("gallery-display").setAttribute("aria-expanded",String(!panel.hidden));
+};
+function tileDisplay(){
+  columns=Number($("tile-size").value);
+  perPage=columns*Math.max(2,columns-2);
+  cropWidth=Number($("tile-crop").value);
+  put("crop-width",fmt(cropWidth)+"×");
+  $("gallery").style.setProperty("--columns",columns);
+  gallery();
+}
+$("tile-size").onchange=$("tile-crop").oninput=$("tile-scores").onchange=tileDisplay;
+$("tile-reset").onclick=()=>{
+  $("tile-size").value="4";$("tile-crop").value="1.7";$("tile-scores").checked=true;
+  tileDisplay();
+};
+$("find-similar").onclick=findSimilar;
+$("similar-clear").onclick=()=>{
+  clearSimilar();rebuild(source==="picks"?null:selected());controls();focusPreview();
+};
+$("cc-source").onchange=()=>{
+  if(!similar)return;
+  similar.result=similar.scores=null;source="picks";rebuild();controls();
+};
+$("loupe").onclick=e=>{
+  if(!e.detail||$("loupe").disabled||!selected())return;
+  const r=$("crop").getBoundingClientRect(),span=cropWidth*diameter(),p=selected();
+  mark(p.kind||"positive",{x:p.x+((e.clientX-r.left)/r.width-.5)*span,
+    y:p.y+((e.clientY-r.top)/r.height-.5)*span},p);
+};
+$("sample").onchange=e=>openSample(e.target.value);
+$("diameter").oninput=()=>sizePreview();
+$("measure").onclick=()=>sizePreview(diameterA());
+$("default-diameter").onclick=()=>sizePreview(state.initialDiameter_A);
+$("cancel-diameter").onclick=cancelSize;
+$("apply-diameter").onclick=()=>{
+  if(sizing&&!drag&&training()&&!$("apply-diameter").disabled)
+    edit("diameter",{field:field.id,diameter_A:$("diameter").valueAsNumber},selected());
+};
+$("model-input").onchange=e=>{
+  if(changing||!state||!state.sources.includes(e.target.value))return;
+  scores.clear();modelInput=e.target.value;alertUser();rememberView();
+  displayUI($("display-controls").dataset.pending==="true");
+  requery(selected());controls();
+};
+$("image-source").onchange=e=>showDisplay(settings[e.target.value]);
+$("lowpass").onchange=e=>{
+  const lowpass=lowpassValue(state,e.target.valueAsNumber);
+  showDisplay({...settings[displaySource],lowpass});
+};
+$("lowpass").onkeydown=e=>{if(e.key==="Enter")e.target.blur();};
+$("lowpass-off").onclick=()=>showDisplay({...settings[displaySource],lowpass:0});
+$("contrast").oninput=e=>showDisplay({...settings[displaySource],contrast:+e.target.value},110);
+$("display-reset").onclick=()=>showDisplay(defaultDisplay(state,displaySource));
+for(const t of tools)$(t).onclick=()=>setTool(t);
+$("field").onchange=e=>changeField(+e.target.value);
+for(const [id,step] of [["prev",-1],["next",1]])$(id).onclick=()=>changeField(state.fields[state.fields.indexOf(field)+step]?.id);
+$("in").onclick=()=>magnify(1.55);$("out").onclick=()=>magnify(1/1.55);$("fit").onclick=fit;
+$("focus").onclick=()=>{if(!$("focus").disabled&&selected())focusAt(selected(),diameter()*4,diameter()*4);};
+$("hide").onclick=()=>{hidden=!hidden;drag=hover=null;controls();};
+for(const id of ["picks","positive","negative"])$("show-"+id).onchange=()=>{hidden=false;paint();};
+$("threshold").oninput=e=>{
+  if(e.target.disabled)return;
+  const p=selected();
+  threshold=Number(e.target.value);rebuild(p);controls();rememberView();
+};
+$("order").onchange=e=>{
+  if(e.target.disabled)return;
+  if(e.target.value!=="similar")clearSimilar();
+  // Similarity temporarily overrides the gallery order. Only Combined score
+  // requests extra work from the server, including on subsequent label edits.
+  const mode=(similar?.previous??e.target.value)==="combined"?"combined":"yolo";
+  if(mode!==ranking){
+    ranking=mode;
+    requery();
+  }else rebuild();
+  controls();rememberView();
+};
+$("source").onchange=e=>{
+  if(e.target.value==="picks"&&awaitingSuggestions()){e.target.value=source;return;}
+  clearSelection();source=e.target.value;
+  index=batches[source].length?0:-1;
+  hidden=false;$("show-"+source).checked=true;controls();
+};
+$("back").onclick=()=>turnPage(-1);$("forward").onclick=()=>turnPage(1);
+$("page-prev").onclick=()=>browse(0);
+$("page-next").onclick=()=>browse(pageStart(batches[source].length-1));
+$("undo").onclick=()=>edit("undo");$("redo").onclick=()=>edit("redo");
+$("accept").onclick=()=>classify("positive");$("reject").onclick=()=>classify("negative");
+$("skip").onclick=skip;
+$("remove").onclick=()=>{if(selected()?.kind)edit("remove",{index:selected().i});};
+$("move-species").onchange=e=>{
+  const p=selected(),target=Number(e.target.value);
+  e.target.value="";
+  if(joint()&&training()&&p?.kind==="positive"&&state.species[target]&&target!==activeSpecies)
+    edit("relabel",{index:p.i,target},p);
+};
+$("example").onclick=()=>edit("examples");
+$("reset").onclick=()=>{
+  if(joint()){
+    if(confirm("Clear labels and painted areas for "+target().name+" on all training images? Undo restores them."))edit("reset");
+    return;
+  }
+  const what=["marks",state.strokes?.length&&"brush strokes",state.regions?.length&&"saved regions"].filter(Boolean).join(", ");
+  if(confirm("Clear all "+what+" for "+state.title+"? Undo restores them."))edit("reset");
+};
+$("export").onclick=saveJSON;
+$("run-yolo").onclick=()=>{
+  const href=productionLink();
+  if(href&&!drag)location.assign(href);
+};
+$("dismiss").onclick=()=>alertUser();
+$("reload").onclick=()=>openSample(state?.sample||$("sample").value);
+const keys={a:"accept",x:"reject",s:"skip",p:"positive",n:"negative",m:"find-similar",
+  f:"focus",h:"hide","0":"fit","-":"out","=":"in","+":"in"};
+document.addEventListener("keydown",e=>{
+  if($("species-dialog").open)return;
+  if(!state||e.altKey||folderDialog.open||$("pick-dialog").open||$("models-dialog").open)return;
+  const key=e.key.toLowerCase();
+  if(drag?.brush){
+    if(key==="escape"){e.preventDefault();drag=brushTip=null;finishShift();paint();}
+    return;
+  }
+  if(changing)return;
+  if(sizing){
+    if(key==="escape"){e.preventDefault();cancelSize();return;}
+    if(key==="enter"&&(e.target===canvas||e.target===$("diameter"))){
+      e.preventDefault();$("apply-diameter").click();return;
+    }
+    if(key==="z")return;
+  }
+  if(key==="escape"&&chosen){
+    e.preventDefault();clearSelection();gallery();paint();return;
+  }
+  if(key==="escape"){setTool("inspect");return;}
+  if(key==="z"&&!e.repeat){e.preventDefault();$(e.shiftKey?"redo":"undo").click();return;}
+  if(e.ctrlKey||e.metaKey||e.target.matches("input,select,textarea"))return;
+  if(joint()&&/^[1-8]$/.test(key)&&Number(key)<=state.species.length){
+    e.preventDefault();
+    if(!e.repeat)switchSpecies(Number(key)-1);
+    return;
+  }
+  if(key.startsWith("arrow")&&selected()){
+    e.preventDefault();movePreview(key,e.shiftKey);return;
+  }
+  if((key==="pageup"||key==="pagedown")&&!$("pages").hidden){
+    e.preventDefault();$(key==="pageup"?"back":"forward").click();return;
+  }
+  if(key===" "&&(e.target===document.body||$("gallery").contains(e.target))&&
+      !drag&&!sizing&&source==="picks"&&selected()&&training()&&reviewableSuggestions()){
+    e.preventDefault();
+    if(!e.repeat)select(source,index,true,"keyboard");
+    return;
+  }
+  if(key===" "&&(e.target===canvas||e.target===$("negative"))){e.preventDefault();space=true;canvas.style.cursor="grab";paint();return;}
+  if(keys[key]){
+    e.preventDefault();
+    if(!e.repeat)$(keys[key]).click();
+  }
+});
+window.addEventListener("keyup",e=>{
+  if(e.key===" ")space=false;
+  if(e.key==="Shift"&&!e.shiftKey)releaseShift();
+});
+window.addEventListener("blur",()=>{space=false;drag=hover=brushTip=null;releaseShift();if(sizing)diameterUI();paint();});
+const initialView=new URLSearchParams(location.search);
+openSample(initialView.get("sample")).then(()=>{
+  if(initialView.get("import")==="1"&&state?.pick_import)openPicks();
+});
+})();
+</script>
+</body>
+</html>
