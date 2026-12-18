@@ -9,10 +9,10 @@ Live Picker fine-tunes YOLO11n on the workstation. It supports single-species pi
 <!-- recording -->
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/ryr1.webp">
-  <img src="docs/demos/ryr1-picking.webp" alt="RyR1 picking in Live Picker, with labelled centres in green and suggested particles in cyan">
+  <img src="docs/demos/ryr1-picking.webp" alt="RyR1 picking with green labels and cyan suggestions. More suggestions appear after three picks are accepted and the model updates.">
 </picture>
 
-The recording uses real denoised micrographs. Training waits are shortened.
+After **Accept 3**, the training image goes from **10 to 25 suggestions** at the same **0.83** cutoff. On the held-out image, lowering the cutoff from **0.83 to 0.46** reveals **15 more suggestions** without retraining. Recorded on real denoised micrographs with training waits shortened.
 <!-- /recording -->
 
 [View a held-out RyR1 micrograph after 38 labelled centres](docs/screenshots/ryr1.webp).
