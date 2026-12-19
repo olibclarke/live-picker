@@ -79,6 +79,19 @@ class ServerUITests(unittest.TestCase):
         # HTTPS still works as a native form with JavaScript disabled.
         self.assertNotIn("disabled", page.elements("button")[0])
 
+    def test_password_return_uses_the_sign_in_button(self):
+        for key in (None, "test-key"):
+            with self.subTest(lab_http=bool(key)):
+                body = server_ui.login_page("host", lab_key=key, relion=True, relion_accounts="register")
+                feedback = body.split(b'<script id="login-feedback">')[1].split(b"</script>")[0]
+                self.assertIn(b'form.addEventListener("keydown"', feedback)
+                self.assertIn(b'event.target.id !== "password"', feedback)
+                self.assertIn(b'event.key !== "Enter"', feedback)
+                self.assertIn(b'event.isComposing', feedback)
+                self.assertIn(b'event.preventDefault()', feedback)
+                self.assertIn(b'submit.click()', feedback)
+                self.assertNotIn(b'form.submit()', feedback)
+
     def test_login_progress_is_announced_outside_the_busy_form(self):
         for options in ({}, dict(relion=True, relion_accounts="register", mode="relion-register")):
             with self.subTest(options=options):

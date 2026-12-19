@@ -42,6 +42,17 @@ Keep the terminal open and visit [the local picker](http://127.0.0.1:8769/). Rep
 
 ## Mixed samples and filaments
 
+**Separate hemoglobin dimers and tetramers.** Switch between **Dimer** (cyan) and **Tetramer candidate** (pink) to compare scores for the same particle. Enable **Exclusive species** and raise **Min. gap** to hide ambiguous picks. Use **Solo** to view each species separately.
+
+<!-- recording -->
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/hemoglobin.webp">
+  <img src="docs/demos/hemoglobin.webp" alt="Switching between dimer and tetramer predictions on a held-out hemoglobin micrograph, then raising the minimum score gap to remove ambiguous picks.">
+</picture>
+
+The highlighted particle scores **0.599** for dimer and **0.476** for tetramer. Its gap of **0.123** keeps it visible at **0.11** and hides it at **0.13**. Both species’ score cutoffs stay at **0.40**.
+<!-- /recording -->
+
 **Trace a curved filament.** Click both ends, drag the diamond onto the curve and press Enter to save. Turn on **Segments** to check where extraction centres will fall.
 
 <!-- recording -->

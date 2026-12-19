@@ -168,6 +168,14 @@ $switcher
       status.textContent = label = "";
     }
   }
+  // The provider switcher replaces the password input. Delegate to the form
+  // and click its button so validation and lab HTTP protection still run.
+  form.addEventListener("keydown", event => {
+    if (event.target.id !== "password" || event.key !== "Enter" || event.defaultPrevented ||
+        event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (!event.repeat && !submit.disabled) submit.click();
+  });
   form.addEventListener("submit", event => {
     if (label) return event.preventDefault();
     // Lab HTTP seals the credentials and submits a separate payload. Wait until
