@@ -235,6 +235,67 @@ class SessionTests(unittest.TestCase):
             job.result(5)
         self.assertIsNone(self.session.preview_yolo)
 
+    def test_progress_drafts_are_reviewable_but_never_published(self):
+        def run(images,marks,field,diameter,*,progress,**kw):
+            interested,send=progress
+            self.entered.set()
+            for step in (80,120):
+                self.assertTrue(interested.wait(4))
+                interested.clear()
+                send(([dict(x=float(step)/2,y=23.,score=.8),dict(x=15.,y=34.,score=.7)],dict(
+                    provisional=True,trained=False,model_id=f'draft-{step}',steps=step,total_steps=160)))
+            return self.predict(images,marks,field,diameter,**kw)
+        self.session.engines['C']=SimpleNamespace(score=run,get_model=self.nets.get,live_previews=True)
+        self.release.clear()
+        req=self.request(field=0,progress_id='active')
+        poll=dict(engine='progress',progress_id='active')
+        job=self.http.submit(self.room.http_score,req,self.pool,self.trainer)
+        self.assertTrue(self.entered.wait(4))
+        self.assertEqual(self.room.http_score(dict(poll,progress_id='stale'),self.pool),{})
+        for step in (80,120):
+            draft=self.room.http_score(poll,self.pool)
+            self.assertEqual(draft['field'],0)
+            self.assertEqual(draft['info']['steps'],step)
+            self.assertIsNone(self.session.preview_yolo)
+            self.assertFalse(self.session.scores)
+        self.release.set()
+        final=job.result(5)
+        self.assertEqual(final['info']['model_id'],'model1')
+        self.assertEqual(self.session.preview_yolo['model_id'],'model1')
+        self.assertEqual(self.room.http_score(poll,self.pool),{})
+        args=dict(field=0,input='raw',indices=[0,1],provisional=True)
+        with self.assertRaisesRegex(ValueError,'expired'):
+            self.edit('accept',model_id='draft-forged',**args)
+        self.edit('accept',model_id='draft-80',**args)
+        self.assertEqual(self.session.marks[-2]['x'],40.)
+        self.assertEqual(self.session.marks[-2]['y'],23.)
+
+    def test_progress_discards_stale_results_without_locking_the_edit_queue(self):
+        def run(images,marks,field,diameter,*,progress,**kw):
+            interested,send=progress
+            self.entered.set()
+            self.assertTrue(interested.wait(4))
+            self.assertTrue(proceed.wait(4))
+            send(([],dict(provisional=True,trained=False,model_id='draft')))
+            return self.predict(images,marks,field,diameter,**kw)
+        proceed=Event()
+        self.addCleanup(proceed.set)
+        self.session.engines['C']=SimpleNamespace(score=run,get_model=self.nets.get,live_previews=True)
+        self.release.clear()
+        req=self.request(progress_id='active')
+        job=self.http.submit(self.room.http_score,req,self.pool,self.trainer)
+        self.assertTrue(self.entered.wait(4))
+        poll=self.http.submit(self.room.http_score,dict(engine='progress',progress_id='active'),self.pool)
+        self.pool.submit(self.edit,'add',field=0,x=15.,y=23.,kind='positive').result(4)
+        proceed.set()
+        with self.assertRaisesRegex(ValueError,'superseded'):
+            poll.result(4)
+        self.release.set()
+        with self.assertRaisesRegex(ValueError,'superseded'):
+            job.result(4)
+        self.assertFalse(self.session.proposals)
+        self.assertIsNone(self.session.preview_yolo)
+
     def test_no_mask_source(self):
         self.session.source.mask=None
         self.session.score(self.request())

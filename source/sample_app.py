@@ -80,10 +80,12 @@ class SampleHandler(Handler):
                         raise ValueError('The filament sample changed. Reopen it from Home.')
                     if 'sample' in args and args['sample']!=[filaments.config.get('sample')]:
                         raise ValueError('Reopen the original filament sample from Home.')
-                    if path!='/api/filaments' or 'review' in args:
+                    if path!='/api/filaments' or 'review' in args or 'cursor' in args:
                         if args.get('review')!=[filaments.identity]:
                             raise ValueError('This review belongs to a different sample. Reopen it from Home.')
                     if path=='/api/filaments':
+                        if 'cursor' in args:
+                            return filaments.state(cursor=args['cursor'][0])
                         return filaments.state()
                     if path=='/api/filaments/ridge':
                         return filaments.ridge_display({k:int(args[k][0]) for k in ('field','version')})

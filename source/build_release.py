@@ -28,7 +28,7 @@ LOGIN_ART = ["login_ryr1.webp", "login_stomatin.webp", "login_vault.webp"]
 TESTS = """
 cs_projects relion_bridge relion_export relion_hub relion_job relion_accounts shared_relion
 batch_runner async_batch fast_crops picker_speed cs_bridge cryosparc_masks portable_login teach_display teach_accept teach_local teach_yolo teach_similarity pretrain_source teach_pretrain pretrain_setup
-yolo_session filament_yolo filament_join filament_geometry filament_metadata filament_metrics
+teach_browser yolo_session filament_yolo filament_join filament_geometry filament_metadata filament_metrics
 connected_picker species_joint teach_joint teach_species joint_production
 teach_discrimination teach_junk_score teach_ranking rank_calibration
 filament_model filament_production filament_reuse model_library model_transfer model_http release

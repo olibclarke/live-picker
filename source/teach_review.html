@@ -779,7 +779,8 @@ let result=null,scorePending=null,scoreTimer,scoring=false,scoreFailed=false,cha
 let pausedVersion=null,shiftBatch=null,waitingFinal=null;
 const draft=()=>!!result?.info?.provisional;
 const updatesPaused=()=>pausedVersion!==null;
-const savingShiftEdits=()=>!!shiftBatch?.queue.length;
+const labelQueue=[];
+const savingLabels=()=>labelQueue.length>0;
 const pauseKey=()=>"live-picker.pause."+state.sample;
 let yoloClock,delayedScoreError;
 let batches={picks:[],positive:[],negative:[]},above=[],unreviewed=[],available=0,source="picks",index=-1;
@@ -890,7 +891,7 @@ function initSpecies(params=null){
 function speciesUI(){
   const enabled=joint(),blocked=!!sizing||!!shiftBatch;
   $("species-open").hidden=!Array.isArray(state.species);
-  $("species-open").disabled=blocked||changing;
+  $("species-open").disabled=blocked||changing||savingLabels();
   $("species-strip").hidden=!enabled;
   $("exclusive-controls").hidden=!enabled;
   $("species-exclusive").checked=exclusive;
@@ -1044,22 +1045,164 @@ function lowpassValue(sample,value){
 function defaultDisplay(sample,key){
   return {source:key,lowpass:lowpassValue(sample,sample.defaultLowpass?.[key]),contrast:1};
 }
-function imageFor(sample,mic,display=settings[displaySource]){
-  const key=query({sample,field:mic.id,...display});
-  if(images.has(key))return images.get(key);
-  const image=new Image();
-  image.src="/api/teach/image?"+key;
+// Cache neutral PNGs in this tab only. The active plane stays available even
+// if the training-pick import dialog has cycled through the entire cache.
+let baseImage,prefetchTimer,warming=Promise.resolve();
+const cacheBytes=96*1024**2;
+const imageBytes=mic=>mic.width*mic.height*4;
+function imageKey(sample,mic,display){
+  const {contrast,...params}=display||{};
+  return query({sample,field:mic.id,...params});
+}
+function imageFor(sample,mic,display=settings[displaySource],prefetch=false){
+  const key=imageKey(sample,mic,display);
+  if(baseImage?.key===key)return Promise.resolve(baseImage);
+  const hit=images.get(key);
+  if(hit){
+    if(!prefetch)hit.image.fetchPriority="high";
+    images.delete(key);images.set(key,hit);
+    return hit.pending;
+  }
+  const image=new Image(),bytes=imageBytes(mic);
+  image.key=key;image.textureId=Symbol();
+  image.fetchPriority=prefetch?"low":"high";
+  image.src="/api/teach/image?"+key+(prefetch?"&prefetch=1":"");
   const pending=image.decode().then(()=>{
     if(image.naturalWidth!==mic.width||image.naturalHeight!==mic.height)
       throw new Error("The image dimensions do not match the field.");
     return image;
   }).catch(error=>{
-    if(images.get(key)===pending)images.delete(key);
+    if(images.get(key)?.pending===pending)images.delete(key);
     throw error;
   });
-  images.set(key,pending);
-  if(images.size>8)images.delete(images.keys().next().value);
+  images.set(key,{image,pending,bytes});
+  let size=0;
+  for(const item of images.values())size+=item.bytes;
+  while(images.size>1&&(size>cacheBytes||images.size>6)){
+    const oldest=images.keys().next().value;
+    size-=images.get(oldest).bytes;images.delete(oldest);
+  }
   return pending;
+}
+function prefetchAdjacent(){
+  clearTimeout(prefetchTimer);
+  const connection=navigator.connection;
+  if(connection?.saveData||connection?.effectiveType?.includes("2g"))return;
+  const current=baseImage;
+  // Let clicks, scoring and rapid field changes go first. Never queue more
+  // than one speculative read on the server's serialized session worker.
+  prefetchTimer=setTimeout(()=>{
+    warming=warming.then(async()=>{
+      const i=state.fields.findIndex(f=>f.id===field.id);
+      let budget=cacheBytes-imageBytes(field);
+      for(const mic of [state.fields[i+1],state.fields[i-1]]){
+        if(changing||document.hidden||current!==baseImage||
+           current.key!==imageKey(state.sample,field,settings[displaySource]))return;
+        if(savingLabels()){prefetchAdjacent();return;}
+        if(!mic||imageBytes(mic)>budget)continue;
+        budget-=imageBytes(mic);
+        try{await imageFor(state.sample,mic,displayed,true);}
+        catch{ /* A later navigation can retry the load and report any error. */ }
+      }
+    });
+  },250);
+}
+// Invert teach_display.render's soft roll-off at 1×, then reapply it at
+// the chosen gain. Use the very same lookup on GPU and CPU, never an
+// already adjusted frame. This keeps faint detail at both ends of the range.
+function contrastLUT(gain){
+  const scale=248/Math.PI;
+  return Uint8Array.from({length:256},(_,i)=>{
+    const z=Math.tan((clamp(i,4,251)-127.5)/scale);
+    return Math.round(127.5+scale*Math.atan(z*gain));
+  });
+}
+function makeContrastRenderer(){
+  const canvas=typeof OffscreenCanvas==="function"?new OffscreenCanvas(1,1):document.createElement("canvas");
+  const gl=canvas.getContext("webgl",{alpha:false,antialias:false,depth:false,stencil:false});
+  if(!gl)return null;
+  const program=gl.createProgram();
+  function shader(type,code){
+    const s=gl.createShader(type);
+    gl.shaderSource(s,code);gl.compileShader(s);gl.attachShader(program,s);gl.deleteShader(s);
+  }
+  shader(gl.VERTEX_SHADER,`
+    attribute vec2 p;
+    varying vec2 uv;
+    void main(){uv=vec2(p.x,-p.y)*0.5+0.5;gl_Position=vec4(p,0.0,1.0);}`);
+  shader(gl.FRAGMENT_SHADER,`
+    precision highp float;
+    varying vec2 uv;
+    uniform sampler2D plane, tones;
+    void main(){
+      float x=texture2D(plane,uv).r;
+      float y=texture2D(tones,vec2((x*255.0+0.5)/256.0,0.5)).r;
+      gl_FragColor=vec4(y,y,y,1.0);
+    }`);
+  gl.linkProgram(program);
+  if(!gl.getProgramParameter(program,gl.LINK_STATUS))return null;
+  gl.useProgram(program);gl.disable(gl.DITHER);
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+  const p=gl.getAttribLocation(program,"p");
+  gl.enableVertexAttribArray(p);gl.vertexAttribPointer(p,2,gl.FLOAT,false,0,0);
+  for(const [unit,name] of ["plane","tones"].entries()){
+    gl.activeTexture(gl.TEXTURE0+unit);
+    gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+    for(const param of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,param,gl.NEAREST);
+    for(const param of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,param,gl.CLAMP_TO_EDGE);
+    gl.uniform1i(gl.getUniformLocation(program,name),unit);
+  }
+  const limit=gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  let uploaded;
+  return (image,lut)=>{
+    const w=image.naturalWidth,h=image.naturalHeight;
+    if(gl.isContextLost()||Math.max(w,h)>limit)return null;
+    if(uploaded!==image.textureId){
+      canvas.width=w;canvas.height=h;
+      if(gl.drawingBufferWidth!==w||gl.drawingBufferHeight!==h)return null;
+      gl.viewport(0,0,w,h);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image);
+      if(gl.getError()!==gl.NO_ERROR)return null;
+      uploaded=image.textureId;
+    }
+    gl.activeTexture(gl.TEXTURE1);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.LUMINANCE,256,1,0,gl.LUMINANCE,gl.UNSIGNED_BYTE,lut);
+    gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+    if(gl.isContextLost())return null;
+    // Keep an immutable snapshot for gallery crops and cross-field comparison.
+    if(canvas.transferToImageBitmap)return canvas.transferToImageBitmap();
+    const copy=document.createElement("canvas");
+    copy.width=w;copy.height=h;copy.getContext("2d").drawImage(canvas,0,0);
+    return copy;
+  };
+}
+let renderContrast;
+function contrastImage(image,gain=1){
+  if(gain===1)return image;
+  const lut=contrastLUT(gain);
+  try{
+    if(renderContrast===undefined)renderContrast=makeContrastRenderer();
+    const frame=renderContrast?.(image,lut);
+    if(frame)return frame;
+  }catch{ /* WebGL may be blocked or unavailable in remote browsers. */ }
+  renderContrast=null;
+  const copy=document.createElement("canvas");
+  copy.width=image.naturalWidth;copy.height=image.naturalHeight;
+  const context=copy.getContext("2d",{willReadFrequently:true});
+  context.drawImage(image,0,0);
+  const pixels=context.getImageData(0,0,copy.width,copy.height),data=pixels.data;
+  for(let i=0;i<data.length;i+=4)data[i]=data[i+1]=data[i+2]=lut[data[i]];
+  context.putImageData(pixels,0,0);
+  return copy;
+}
+function setDisplayImage(image,choice){
+  const frame=contrastImage(image,choice?.contrast);
+  // Slider drags can replace dozens of GPU bitmaps each second. A pinned
+  // example can keep one old frame alive for cross-field comparisons.
+  if(img!==similar?.image)img?.close?.();
+  img=frame;baseImage=image;displayed=choice;descriptors.clear();
 }
 function displayUI(pending=false){
   const group=$("display-controls"),choice=settings[displaySource];
@@ -1076,21 +1219,23 @@ function displayUI(pending=false){
   put("image-status",pending?"Updating image…":displaySource!==modelInput?
     "Model uses "+(modelInput==="raw"?"raw":"denoised"):"Display only");
 }
-function showDisplay(choice,delay=0){
+function showDisplay(choice){
   if(changing||!state||!choice)return;
   const seq=++imageSeq;
-  clearTimeout(displayTimer);
+  cancelAnimationFrame(displayTimer);
   displaySource=choice.source;
   settings[displaySource]=choice;
-  displayUI(true);
+  const local=baseImage?.key===imageKey(state.sample,field,choice);
+  displayUI(!local);
   // Each request owns an immutable copy of the rendering parameters. On
   // completion update all three views together, with no change to the queue.
-  displayTimer=setTimeout(async()=>{
+  displayTimer=requestAnimationFrame(async()=>{
     try{
       const image=await imageFor(state.sample,field,choice);
       if(seq!==imageSeq)return;
-      img=image;displayed=choice;descriptors.clear();
+      setDisplayImage(image,choice);
       gallery();paint();
+      if(!local)prefetchAdjacent();
     }catch(e){
       if(seq!==imageSeq)return;
       displaySource=displayed.source;
@@ -1098,14 +1243,11 @@ function showDisplay(choice,delay=0){
       alertUser("Could not update the image. "+e.message,false);
     }
     displayUI();
-  },delay);
+  });
 }
-function lock(on,message="",keepCanvas=false){
+function lock(on,message=""){
   changing=on;
-  // A slow save must not swallow the next click or interrupt a brush stroke.
-  $("workspace").inert=(on&&!keepCanvas)||!state;
-  for(const el of document.querySelectorAll("#workspace > aside,.viewer > :not(#view)"))
-    el.inert=on&&keepCanvas;
+  $("workspace").inert=on||!state;
   $("input-group").inert=on||!state;
   $("sample").disabled=on||!catalog;
   $("open-folder").disabled=$("welcome-open").disabled=on;
@@ -1151,7 +1293,7 @@ function sampleTitle(){
   document.title=state.title+" · YOLO · Live picker";
 }
 async function openSample(id){
-  if(changing)return;
+  if(changing||savingLabels())return;
   lock(true,"Opening sample…");alertUser();
   try{
     if(!catalog)showCatalog(await request(""));
@@ -1174,6 +1316,8 @@ async function openSample(id){
     const initial=restore && keys.includes(params.get("input")) ? params.get("input") :
       keys.includes(next.input)?next.input:keys[0];
     const prefs=initial?Object.fromEntries(keys.map(k=>[k,defaultDisplay(next,k)])):{};
+    ++imageSeq;cancelAnimationFrame(displayTimer);clearTimeout(prefetchTimer);
+    images.clear();baseImage=null;
     const image=await imageFor(next.sample,mic,prefs[initial]||{});
     clearSimilar();
     ranking=!next.species?.length&&restore&&params.get("ranking")==="combined"?"combined":"yolo";
@@ -1405,7 +1549,7 @@ const openPicks=(()=>{
     try{
       const bitmap=await imageFor(state.sample,next);
       if(ticket!==epoch||!dialog.open)return;
-      plane=bitmap;mic=next;list=draft.byField.get(mic.id);at=0;
+      plane=contrastImage(bitmap,settings[displaySource]?.contrast);mic=next;list=draft.byField.get(mic.id);at=0;
       pending(false);draw();
     }catch(e){
       if(ticket!==epoch)return;
@@ -1533,7 +1677,7 @@ const modelLibraryUI=(()=>{
   const size=value=>Number(value.toFixed(2))+" Å";
   let busy=false,stale=false,visit=0;
   const available=()=>!joint()&&Array.isArray(state.model_library);
-  const blocked=()=>changing||!!sizing||scoring||awaitingSuggestions();
+  const blocked=()=>changing||savingLabels()||!!sizing||scoring||awaitingSuggestions();
   const input=()=>modelInput||state.input;
   const width=()=>state.diameter_A??state.diameter*state.pixel;
   const canSave=()=>state.yolo_available&&currentSuggestions()&&!scoreFailed&&positives()>0&&
@@ -1702,11 +1846,11 @@ const modelLibraryUI=(()=>{
 })();
 
 function activate(mic,image,preferredTool){
-  ++imageSeq;clearTimeout(displayTimer);
+  ++imageSeq;cancelAnimationFrame(displayTimer);
   if(similar&&!similar.training&&mic.id!==similar.example.field)clearSimilar();
-  field=mic;img=image;descriptors.clear();
+  setDisplayImage(image,settings[displaySource]);field=mic;
   rememberView();
-  displayed=settings[displaySource];displayUI();
+  displayUI();prefetchAdjacent();
   source="picks";index=-1;scoreAnchor=null;
   drag=hover=sizing=brushTip=null;hidden=false;
   fit();
@@ -1789,22 +1933,178 @@ jumpIndex.onkeydown=e=>{
   jumpIndex.blur();
   changeField(hits[0].id);
 };
+let fieldLoad=0;
 async function changeField(id){
   if(changing||!state||field.id===id)return;
   const mic=state.fields.find(f=>f.id===id);
   if(!mic)return;
+  const visit=++fieldLoad;
   alertUser();lock(true,"Opening micrograph…");
+  // Navigation adopts the latest filter choice. A delayed response or error
+  // for the outgoing field must not override the new field's settings.
+  ++imageSeq;cancelAnimationFrame(displayTimer);
   if(training())lastTrainingTool=tool;
-  try{activate(mic,await imageFor(state.sample,mic),lastTrainingTool);}
-  catch(e){alertUser(e.message);}
-  finally{lock(false);}
+  try{
+    const image=await imageFor(state.sample,mic);
+    if(visit===fieldLoad)activate(state.fields.find(f=>f.id===id),image,lastTrainingTool);
+  }
+  catch(e){
+    if(visit!==fieldLoad)return;
+    if(displayed){displaySource=displayed.source;settings[displaySource]=displayed;displayUI();}
+    alertUser(e.message);
+  }
+  finally{if(visit===fieldLoad)lock(false);}
 }
-async function edit(op,args={},prefer=null,fromShift=false){
+// Mirror just the ordinary journal actions. Keep the last confirmed snapshot
+// immutable while later gestures target the visible (optimistic) mark indices.
+function applyLabel(base,action){
+  const next={...base,version:base.version+1,can_save_model:false};
+  if(action.op==="stroke")next.strokes=base.strokes.concat(action.item);
+  else if(action.items)next.marks=base.marks.concat(action.items);
+  else{
+    next.marks=base.marks.slice();
+    if(action.op==="remove")next.marks.splice(action.index,1);
+    else if(action.index==null)next.marks.push(action.item);
+    else next.marks[action.index]=action.item;
+  }
+  return next;
+}
+function projectLabel(op,args){
+  if(op==="remove")return {op,index:args.index};
+  const tag=speciesArgs();
+  if(op==="stroke")return {op,item:{...args,...tag}};
+  // Catch predictable conflicts before queueing edits that depend on them.
+  // Only positive centres compete across species (see teach_species.conflicts).
+  if(joint()&&(op==="accept"||args.kind==="positive")){
+    const points=op==="accept"?args.indices.map(i=>result.picks[i]):[args];
+    for(const m of state.marks){
+      if(m.field!==args.field||m.kind!=="positive"||isActive(m))continue;
+      const limit=(.25*Math.min(diameter(),diameter(m.species??0)))**2;
+      if(points.some(p=>(m.x-p.x)**2+(m.y-p.y)**2<=limit))
+        throw new Error("Another species is already labelled at that centre.");
+    }
+  }
+  if(op==="accept"||op==="reject"){
+    const kind=op==="accept"?"positive":"negative";
+    const items=args.indices.map(i=>{
+      const {x,y}=result.picks[i];
+      return {field:args.field,x,y,kind,...tag};
+    });
+    return {op:op==="accept"?"import":"reject",items};
+  }
+  // TeachingSession.near updates the nearest same-species mark inside 0.2 D.
+  let nearest=null,best=(.2*diameter())**2;
+  const {field,x,y,kind}=args;
+  state.marks.forEach((m,i)=>{
+    if(m.field!==field||!isActive(m))return;
+    const d=(m.x-x)**2+(m.y-y)**2;
+    if(d<best){nearest=i;best=d;}
+  });
+  if(nearest!=null&&args.index==null&&state.marks[nearest].kind!==kind)
+    throw new Error("Select the existing mark to change its label.");
+  if(nearest!=null&&args.index!=null&&nearest!==args.index)
+    throw new Error("Another mark already occupies that position.");
+  const index=args.index??nearest,item={field,x,y,kind,...tag};
+  if(index!=null&&state.marks[index].origin)item.origin=state.marks[index].origin;
+  return {op,index,item};
+}
+function warnUnsaved(e){
+  e.preventDefault();e.returnValue=true;
+}
+function queueLabel(op,args,prefer){
+  let action;
+  try{action=projectLabel(op,args);}
+  catch(e){alertUser(e.message,false);return;}
+  const base=state;
+  const body={op,...args,...speciesArgs(),sample:base.sample,version:base.version,delta:true};
+  state=applyLabel(base,action);
+  labelQueue.push({body,action,start:performance.now(),count:state.marks.length});
+  if(labelQueue.length===1){
+    window.addEventListener("beforeunload",warnUnsaved);
+    flushLabels(base);
+  }
+  clearTimeout(scoreTimer);scorePending=waitingFinal=delayedScoreError=null;scoreFailed=false;
+  if(!hasDetector()){
+    clearSimilar();result=null;
+    if(updatesPaused()){scores.clear();pausedVersion=state.version;}
+  }
+  alertUser();hidden=false;hover=null;
+  if(joint())visibleSpecies[activeSpecies]=true;
+  if(args.kind)$("show-"+args.kind).checked=true;
+  if(op==="accept")$("show-positive").checked=true;
+  if(op==="stroke"||op==="reject")$("show-negative").checked=true;
+  const previous=source==="picks"&&!prefer?selected():null;
+  source=prefer?.kind||"picks";
+  rebuild(prefer||previous,previous?index:0);
+  controls();
+}
+async function flushLabels(saved){
+  try{
+    while(savingLabels()){
+      const {body,action,start,count}=labelQueue[0];
+      const {delta,...reply}=await request("/edit",body);
+      if(reply.sample!==saved.sample||reply.version!==saved.version+1)
+        throw new Error("Unexpected sample revision.");
+      // A changed insertion index would invalidate later moves and deletes.
+      if(delta&&(delta.op!==action.op||delta.index!==action.index||
+                 delta.items?.length!==action.items?.length))
+        throw new Error("The saved labels differ from the preview.");
+      const next=delta?{...applyLabel(saved,delta),...reply}:reply;
+      if(next.marks.length!==count)
+        throw new Error("The saved labels differ from the preview.");
+      saved=next;
+      labelQueue.shift();
+      window.lastEdit={op:body.op,version:saved.version,elapsed_ms:performance.now()-start};
+      if(savingLabels()&&!changing)put("status","Saving "+plural(labelQueue.length,"edit")+"…");
+    }
+  }catch(e){
+    // A lost reply may follow a successful write. Never blindly resend it
+    // or apply dependent edits to someone else's newer revision.
+    const pending=labelQueue.length;
+    labelQueue.length=0;
+    ++fieldLoad; // An outstanding navigation must not unlock the editor during recovery.
+    if(shiftBatch?.resume)pausedVersion=null;
+    shiftBatch=drag=hover=null;
+    state=saved;result=null;scores.clear();clearSimilar();rebuild();controls();
+    lock(true,"Checking saved labels…");
+    try{
+      const fresh=await request("/state?"+query({sample:saved.sample}));
+      const mic=fresh.fields.find(f=>f.id===field.id);
+      if(fresh.sample!==saved.sample||!mic||mic.uid!==field.uid||
+         mic.width!==field.width||mic.height!==field.height)throw new Error("Sample changed.");
+      state=fresh;
+      field=mic;
+      if(updatesPaused())pausedVersion=fresh.version;
+      initSpecies();sampleTitle();
+    }catch{
+      lock(true,"Reload to check saved labels");
+      alertUser("Save interrupted. Showing the last confirmed labels. Reload before continuing. "+e.message);
+      $("dismiss").hidden=true;
+      $("reload").onclick=()=>location.reload();
+      return;
+    }
+    requery();lock(false);
+    alertUser("Save interrupted. Showing the server’s saved labels. Check your last "+plural(pending,"edit")+". "+e.message);
+    return;
+  }finally{
+    window.removeEventListener("beforeunload",warnUnsaved);
+  }
+  state=saved;
+  field=state.fields.find(f=>f.id===field.id);
+  // Don't discard a new selection made on a frozen gallery during the save.
+  if(!updatesPaused())requery(selected(),true,index);
+  else if(shiftBatch)finishShift();
+  else queueSimilarity();
+  if(!changing)controls();
+}
+async function edit(op,args={},prefer=null){
   if(!state||changing||(sizing&&op!=="diameter"))return;
   const library=["save_model","rename_model","start_model"].includes(op);
   if(!training()&&!library&&!["undo","redo","reset","examples","species"].includes(op))return;
+  if(["add","remove","stroke","accept","reject"].includes(op))return queueLabel(op,args,prefer);
+  if(savingLabels())return;
   const start=performance.now();
-  lock(true,library?"Updating models…":op==="diameter"?"Updating particle size…":"Saving labels…",fromShift);alertUser();
+  lock(true,library?"Updating models…":op==="diameter"?"Updating particle size…":"Saving labels…");alertUser();
   try{
     const oldField=field.id,exampleField=state.exampleField;
     const tag=["undo","redo","species"].includes(op)?{}:speciesArgs();
@@ -1847,19 +2147,17 @@ async function edit(op,args={},prefer=null,fromShift=false){
       activate(mic,await imageFor(next.sample,mic));
     }else{
       field=mic;hover=null;
-      if(!fromShift)drag=null;
+      drag=null;
       if(op==="reset"){tool=training()&&!hasDetector()?"positive":"inspect";skips.clear();}
       if(switched)$("show-picks").checked=true;
       if(!resized)hidden=false;
-      if(op==="accept"||op==="relabel")$("show-positive").checked=true;
-      if(["positive","negative"].includes(args.kind))$("show-"+args.kind).checked=true;
-      if(op==="stroke"||op==="reject")$("show-negative").checked=true;
+      if(op==="relabel")$("show-positive").checked=true;
       const previous=!resized&&!switched&&source==="picks"&&!prefer?selected():null;
       source=prefer?.kind||"picks";
       requery(prefer||previous,!resized&&!switched,previous?index:0);
     }
     window.lastEdit={op,version:state.version,elapsed_ms:performance.now()-start};
-  }catch(e){if(library||fromShift||op==="species")throw e;alertUser(e.message);}
+  }catch(e){if(library||op==="species")throw e;alertUser(e.message);}
   finally{lock(false);}
 }
 
@@ -1867,7 +2165,7 @@ async function edit(op,args={},prefer=null,fromShift=false){
 // gesture against the version returned by the previous edit, even if the
 // user has already released Shift by the time the server replies.
 function finishShift(){
-  if(!shiftBatch||shiftBatch.held||drag?.shift||savingShiftEdits())return;
+  if(!shiftBatch||shiftBatch.held||drag?.shift||savingLabels())return;
   const {resume}=shiftBatch;
   shiftBatch=null;
   if(resume){
@@ -1881,28 +2179,13 @@ function releaseShift(){
   shiftBatch.held=false;
   finishShift();
 }
-async function saveShiftEdit(op,args){
+function saveShiftEdit(op,args){
   if(!shiftBatch){
-    shiftBatch={held:true,resume:!updatesPaused(),queue:[]};
+    shiftBatch={held:true,resume:!updatesPaused()};
     clearTimeout(scoreTimer);scorePending=null;
     if(shiftBatch.resume)pausedVersion=state.version;
   }
-  const {queue}=shiftBatch;
-  queue.push({op,args});
-  paint();
-  if(queue.length>1)return;
-  try{
-    while(queue.length){
-      const item=queue[0];
-      await edit(item.op,item.args,null,true);
-      queue.shift();
-    }
-  }catch(e){
-    alertUser("Could not save "+plural(queue.length,"edit")+". "+e.message);
-    queue.length=0;
-  }finally{
-    finishShift();paint();
-  }
+  edit(op,args);
 }
 
 // Only scoring pauses. Each annotation still goes straight to the journal.
@@ -1936,6 +2219,11 @@ function requery(anchor=null,afterEdit=false,rank=0){
     rebuild(anchor,rank);
     return;
   }
+  if(savingLabels()){
+    if(!afterEdit)result=null;
+    rebuild(anchor,rank);
+    return;
+  }
   const key=scoreKey();
   // Production must refresh the exact model identity frozen by the server.
   const saved=scores.get(key);
@@ -1953,60 +2241,97 @@ function requery(anchor=null,afterEdit=false,rank=0){
   else queue();
 }
 function queueScore(key,body){
-  if(updatesPaused()||key!==scoreKey())return;
+  if(savingLabels()||updatesPaused()||key!==scoreKey())return;
   scorePending={key,body};
   runScore();
+}
+function cacheScore(key,scored){
+  scores.set(key,scored);
+  if(scores.size>10)scores.delete(scores.keys().next().value);
 }
 // Preserve the exact gallery indices during grouped review. A final result
 // arriving during a brush stroke must also wait for the gesture to finish.
 function showFinal(){
-  if(!waitingFinal||chosen?.size>1||drag||changing||updatesPaused())return;
+  if(!waitingFinal||chosen?.size||drag||changing||savingLabels()||updatesPaused())return;
   const {key,scored}=waitingFinal;
   waitingFinal=null;
   if(key!==scoreKey())return;
   const anchor=selected()||scoreAnchor;
+  cacheScore(key,scored);
   result=scored;rebuild(anchor,index);controls();
 }
 $("show-final").onclick=()=>{clearSelection();showFinal();};
 window.addEventListener("pointerup",()=>queueMicrotask(showFinal));
 window.addEventListener("pointercancel",()=>queueMicrotask(showFinal));
 
+function matchesScore(scored,body){
+  return scored.version===body.version&&scored.field===body.field&&scored.engine===body.engine&&
+    (!body.input||scored.input===body.input)&&scored.sample===body.sample;
+}
+async function progressiveScore(key,body){
+  if(body.ranking!=="yolo"||!window.crypto?.getRandomValues)return request("/score",body);
+  // The original request owns the final response. Only longer fits open
+  // a second connection, which waits for the next visible-image snapshot.
+  const progress_id=crypto.getRandomValues(new Uint32Array(4)).join("-");
+  let active=true,timer;
+  const current=()=>active&&!savingLabels()&&!updatesPaused()&&key===scoreKey();
+  const ready=()=>!changing&&!drag&&!chosen?.size&&!ccJob&&!document.hidden;
+  async function progress(){
+    if(!current())return;
+    if(ready()){
+      let update;
+      try{update=await request("/score",{engine:"progress",progress_id});}
+      catch{return;} // Optional previews must never block the final response.
+      if(!current())return;
+      if(ready()&&matchesScore(update,body)&&update.info?.provisional&&Array.isArray(update.picks)){
+        const anchor=selected()||scoreAnchor;
+        result=update;
+        cacheScore(key,update);
+        rebuild(anchor,index);controls();
+      }
+    }
+    if(current())timer=setTimeout(progress,200);
+  }
+  timer=setTimeout(progress,350);
+  try{return await request("/score",{...body,progress_id});}
+  finally{active=false;clearTimeout(timer);}
+}
+
 async function runScore(){
-  if(scoring)return;
+  if(scoring||savingLabels())return;
   scoring=true;
   try{
     modelLibraryUI();
-    while(scorePending&&!updatesPaused()){
+    while(scorePending&&!updatesPaused()&&!savingLabels()){
       const {key,body}=scorePending;
       scorePending=null;
       try{
-        const scored=await request("/score",body);
-        if(scored.version!==body.version||scored.field!==body.field||scored.engine!==body.engine||
-            (body.input&&scored.input!==body.input)||
-            scored.sample!==body.sample)
+        const scored=await progressiveScore(key,body);
+        if(!matchesScore(scored,body))
           throw new Error("Scoring returned a different revision. Reload to synchronize.");
         // Pausing also freezes the cached gallery for this revision.
-        if(updatesPaused())continue;
-        scores.set(key,scored);
-        if(scores.size>10)scores.delete(scores.keys().next().value);
-        if(key!==scoreKey())continue;
+        if(savingLabels()||updatesPaused())continue;
+        if(key!==scoreKey()){cacheScore(key,scored);continue;}
         if(scorePending?.key===key)scorePending=null;
         if(scored.info.provisional){
           // A separate request never reuses the draft weights. A new edit,
           // pause or field switch cancels this idle timer.
           clearTimeout(scoreTimer);
           scoreTimer=setTimeout(()=>queueScore(key,{...body,provisional:false}),650);
-        }else if(draft()&&currentSuggestions()&&(chosen?.size>1||drag||changing)){
+          if(chosen?.size||drag||changing)continue;
+        }else if(drag||changing||(draft()&&currentSuggestions()&&chosen?.size)){
+          // A pause during a held selection must freeze the draft on screen.
           waitingFinal={key,scored};
           if(!changing)controls();
           continue;
         }
         const anchor=selected()||scoreAnchor;
+        cacheScore(key,scored);
         result=scored;
         rebuild(anchor,index);
         if(!changing)controls();
       }catch(e){
-        if(updatesPaused()||key!==scoreKey())continue;
+        if(savingLabels()||updatesPaused()||key!==scoreKey())continue;
         if(body.provisional){
           // A failed quick pass must never prevent the regular full fit.
           scorePending={key,body:{...body,provisional:false}};
@@ -2145,7 +2470,7 @@ function queueSimilarity(){
   // A refit, field change, pause or cutoff move can supersede a request.
   // Never paint a score onto another list, even if the lists have equal length.
   clearTimeout(ccTimer);ccJob=null;
-  if(!similar||!reviewableSuggestions()||!unreviewed.length||matchingScores())return;
+  if(savingLabels()||!similar||!reviewableSuggestions()||!unreviewed.length||matchingScores())return;
   const ref=similar,preview=result,rows=above,kind=$("cc-source").value;
   const body={sample:state.sample,version:state.version,field:field.id,input:preview.input,
     model_id:preview.info.model_id,source:kind,example:ref.example,cutoff:cutoff()};
@@ -2279,12 +2604,18 @@ function rebuild(anchor=null,rank=0){
 // Keep the gallery controls stationary as the fit changes.
 function yoloFeedback(show,pending){
   $("show-final").hidden=!waitingFinal||updatesPaused()||!show;
+  if(savingLabels()){
+    clearInterval(yoloClock);yoloClock=null;
+    $("yolo-feedback").hidden=true;
+    return;
+  }
   if(show&&draft()&&currentSuggestions()&&!updatesPaused()){
     clearInterval(yoloClock);yoloClock=null;
     $("yolo-feedback").hidden=false;
     $("yolo-progress").hidden=true;
     $("yolo-current").hidden=false;
     put("yolo-current",waitingFinal?"Full fit ready · Selection held on provisional picks":
+        result.info.total_steps?"Provisional picks · "+result.info.steps+" / "+result.info.total_steps+" training steps":
         "Provisional picks · Keep labeling while the full model updates");
     return;
   }
@@ -2337,9 +2668,12 @@ function controls(){
   $("negative").title=brushEnabled()?"Click to reject a pick or drag to paint background (N). Marked centres are protected from the brush.":
     "Click false positives to label them as negatives (N)";
   const pending=awaitingSuggestions();
-  const paused=updatesPaused(),toggle=$("pause-updates");
+  const paused=updatesPaused(),saving=savingLabels(),toggle=$("pause-updates");
+  $("sample").disabled=changing||saving;
+  $("open-folder").disabled=changing||saving;
+  $("input-group").inert=changing||saving;
   toggle.hidden=!state.yolo_available;
-  toggle.disabled=!!sizing||changing||!!shiftBatch;
+  toggle.disabled=!!sizing||changing||saving||!!shiftBatch;
   press("pause-updates",paused);
   put("pause-updates",shiftBatch?.resume?"Holding Shift":paused?"Resume updates":"Pause updates");
   toggle.title=shiftBatch?.resume?"Release Shift to update YOLO with all saved labels":
@@ -2350,12 +2684,13 @@ function controls(){
   yoloFeedback(state.yolo_available&&ready&&!scoreFailed,pending);
   $("status").dataset.scoring=String(pending||draft());
   $("status").dataset.paused=String(paused);
-  put("status",!state.yolo_available?"YOLO unavailable · Labels only":paused?"YOLO paused · Labels saved":pending?"Updating YOLO…":
+  put("status",saving?"Saving "+plural(labelQueue.length,"edit")+"…":
+    !state.yolo_available?"YOLO unavailable · Labels only":paused?"YOLO paused · Labels saved":pending?"Updating YOLO…":
     scoreFailed?"Scoring failed":!ready?"Add a positive centre to start":
     draft()?"YOLO · Provisional picks":"YOLO · "+(result.info.cached?"Cached · ":"")+fmt(result.ms,0)+" ms");
   put("n-positive",positive);put("centre-unit",positive===1?"centre":"centres");put("n-negative",negative);
   $("import-picks").hidden=!state.pick_import;
-  $("import-picks").disabled=!!sizing;
+  $("import-picks").disabled=!!sizing||saving;
   $("import-picks").title="Review centres for your training images before training YOLO";
   const localExample=!joint()&&training()&&state.examples>0&&state.exampleField===field.id;
   $("example").disabled=$("example").hidden=!localExample;
@@ -2365,9 +2700,9 @@ function controls(){
   $("redo").disabled=!training()||!state.canRedo;
   $("reset").disabled=!training()||!(positive+negative+strokes.length);
   $("reset").hidden=$("reset").disabled;
-  if(sizing)for(const id of ["undo","redo","example","reset"])$(id).disabled=true;
+  if(sizing||saving)for(const id of ["undo","redo","example","reset"])$(id).disabled=true;
   const needsRefresh=paused&&ready&&!currentSuggestions();
-  $("export").disabled=pending||scoreFailed||needsRefresh||draft();
+  $("export").disabled=saving||pending||scoreFailed||needsRefresh||draft();
   $("export").title=draft()?"Wait for final picks before exporting.":needsRefresh?"Resume updates to export current picks.":
     joint()?"Save all labels and this field’s "+target().name+" picks above its cutoff as JSON":
     "Save all labels and this field’s model picks above the cutoff as JSON";
@@ -2441,7 +2776,7 @@ function diameterUI(){
   $("diameter-actions").hidden=$("diameter-hint").hidden=!sizing;
   if(!enabled)return;
   const current=diameterA(),{initialDiameter_A:initial,minDiameter_A:min,maxDiameter_A:max}=state;
-  input.disabled=$("measure").disabled=!training();
+  input.disabled=$("measure").disabled=!training()||savingLabels();
   input.min=min;input.max=max;
   const range=Number(min.toPrecision(7))+"–"+Number(max.toPrecision(7))+" Å";
   input.title=training()?(joint()?target().name:"Particle diameter")+" · "+range+" · "+state.diameterOrigin+" "+initial+" Å":
@@ -2520,7 +2855,7 @@ function diagnostics(){
 function crop(tile,p,cross=true,factor=1.7,image=img){
   const c=tile.getContext("2d"),w=tile.width,span=factor*diameter(),k=w/span;
   const x0=p.x-span/2,y0=p.y-span/2,x=Math.max(0,x0),y=Math.max(0,y0);
-  const sw=Math.min(x0+span,image.naturalWidth)-x,sh=Math.min(y0+span,image.naturalHeight)-y;
+  const sw=Math.min(x0+span,image.width)-x,sh=Math.min(y0+span,image.height)-y;
   c.fillStyle="#4b5963";c.fillRect(0,0,w,w);
   c.imageSmoothingQuality="high";
   if(sw>0&&sh>0)c.drawImage(image,x,y,sw,sh,(x-x0)*k,(y-y0)*k,sw*k,sh*k);
@@ -2562,7 +2897,7 @@ function gallery(){
   $("source").replaceChildren(...Object.keys(names).map(k=>option(names[k]+" · "+batches[k].length,k)));
   $("source").value=source;
   $("source").options[0].disabled=pending;
-  $("order").disabled=paused||source!=="picks";
+  $("order").disabled=paused||savingLabels()||source!=="picks";
   $("pages").hidden=list.length<=perPage;
   $("page-prev").disabled=$("back").disabled=paused||start===0;
   $("page-next").disabled=$("forward").disabled=paused||start+perPage>=list.length;
@@ -2622,14 +2957,14 @@ function gallery(){
   $("remove").hidden=!p?.kind||!training();
   const move=$("move-species");
   move.hidden=!joint()||p?.kind!=="positive"||!training();
-  move.disabled=!!sizing;
+  move.disabled=!!sizing||savingLabels();
   if(!move.hidden){
     const placeholder=option("Move to species…","");placeholder.disabled=true;
     move.replaceChildren(placeholder,...state.species.flatMap((s,i)=>i===activeSpecies?[]:[option(s.name,i)]));
     move.value="";
   }
   $("find-similar").hidden=!state.yolo_available||!hasDetector();
-  $("find-similar").disabled=!!sizing||!p||group||!reviewableSuggestions();
+  $("find-similar").disabled=savingLabels()||!!sizing||!p||group||!reviewableSuggestions();
   $("find-similar").title=group?"Select a single example first":
     "Use this crop to rank suggestions by rotational correlation. No labels change.";
   $("recenter-hint").hidden=paused||!training()||!!sizing;
@@ -2849,11 +3184,10 @@ function paint(){
 // Draw coverage once at a uniform opacity so that overlaps do not darken
 // the image. Punch out the union of protected discs, even if centres are hidden.
 const brushLayer=document.createElement("canvas");
-let brushTip=null,pendingStroke=null;
-function paintBrush(k,left,top,queued){
+let brushTip=null;
+function paintBrush(k,left,top){
   const saved=$("show-negative").checked?fieldStrokes():[];
-  for(const item of queued)if(item.op==="stroke")saved.push(item.args);
-  const draft=drag?.brush&&drag.moved?drag.brush:pendingStroke;
+  const draft=drag?.brush&&drag.moved?drag.brush:null;
   const tip=tool==="negative"&&brushEnabled()&&!space&&!sizing&&!changing&&
     (!drag||drag.brush)&&$("show-negative").checked?brushTip:null;
   if(!saved.length&&!draft&&!tip)return;
@@ -2876,8 +3210,7 @@ function paintBrush(k,left,top,queued){
     c.strokeStyle="#ff0027";c.lineWidth=2.5/k;c.stroke();
   }
   c.globalCompositeOperation="destination-out";
-  const protectedCentres=batches.positive.concat(queued.filter(item=>item.args.kind==="positive").map(item=>item.args));
-  for(const p of protectedCentres){
+  for(const p of batches.positive){
     c.beginPath();c.arc(p.x,p.y,.5*diameter(),0,Math.PI*2);c.fill();
   }
   ctx.save();ctx.resetTransform();ctx.globalAlpha=.38;ctx.drawImage(brushLayer,0,0);ctx.restore();
@@ -2918,7 +3251,6 @@ function draw(){
     ctx.restore();return;
   }
   if(hidden){ctx.restore();return;}
-  const queued=shiftBatch?.queue||[];
   if(joint()&&!solo){
     for(const group of contextSpecies){
       if(!visibleSpecies[group.id])continue;
@@ -2947,13 +3279,11 @@ function draw(){
     ctx.globalAlpha=1;
   }
   if(joint()&&!visibleSpecies[activeSpecies]){ctx.restore();return;}
-  paintBrush(k,left,upper,queued);
+  paintBrush(k,left,upper);
   for(const key of ["picks","positive","negative"]){
     if(!$("show-"+key).checked)continue;
     ctx.globalAlpha=key==="picks"&&!reviewableSuggestions()? .32:1;
-    const points=queued.length&&key!=="picks"?
-      batches[key].concat(queued.filter(item=>item.args.kind===key).map(item=>item.args)):batches[key];
-    for(const p of points){
+    for(const p of batches[key]){
       if(drag?.moved&&drag.mode==="move"&&drag.item===p)continue;
       const [x,y]=project(p);
       if(x<-radius||x>width+radius||y<-radius||y>height+radius)continue;
@@ -3028,7 +3358,7 @@ canvas.onwheel=e=>{
 canvas.onpointerdown=e=>{
   if(!img||drag||e.button>1)return;
   if(!e.shiftKey)releaseShift();
-  if(changing&&(!savingShiftEdits()||!e.shiftKey))return;
+  if(changing)return;
   canvas.focus({preventScroll:true});
   const start=screen(e),p=imagePoint(start),panOnly=space||(hidden&&!sizing)||e.button===1;
   let mode=panOnly?"pan":sizing?"measure":tool,item=null;
@@ -3052,7 +3382,7 @@ canvas.onpointerdown=e=>{
   paint();
 };
 canvas.onpointermove=e=>{
-  if(!img||(changing&&!savingShiftEdits()))return;
+  if(!img||changing)return;
   const at=screen(e);
   if(!drag){
     if(sizing){canvas.style.cursor=space?"grab":"crosshair";return;}
@@ -3113,8 +3443,7 @@ function completeGesture(last,at,p,button,shift){
     addBrushPoint(last,p,true);
     if(last.brush.points.length<2)return;
     if(shift)return saveShiftEdit("stroke",last.brush);
-    pendingStroke=last.brush;
-    return edit("stroke",pendingStroke).finally(()=>{pendingStroke=null;paint();});
+    return edit("stroke",last.brush);
   }
   if(last.moved){
     if(last.mode==="move")mark(last.item.kind||"positive",p,last.item);
@@ -3184,7 +3513,7 @@ $("lowpass").onchange=e=>{
 };
 $("lowpass").onkeydown=e=>{if(e.key==="Enter")e.target.blur();};
 $("lowpass-off").onclick=()=>showDisplay({...settings[displaySource],lowpass:0});
-$("contrast").oninput=e=>showDisplay({...settings[displaySource],contrast:+e.target.value},110);
+$("contrast").oninput=e=>showDisplay({...settings[displaySource],contrast:+e.target.value});
 $("display-reset").onclick=()=>showDisplay(defaultDisplay(state,displaySource));
 for(const t of tools)$(t).onclick=()=>setTool(t);
 $("field").onchange=e=>changeField(+e.target.value);

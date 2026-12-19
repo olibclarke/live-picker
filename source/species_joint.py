@@ -280,7 +280,7 @@ def _loss(raw, anchors, stride, xy, kinds, valid, side, paint, junk, *,
 
 
 def fit(images, labels, masks, *, diameters=DIAMETERS, names=NAMES, negatives=None, initial=None,
-        seed=471, steps=300, device='cuda', brushes=None, stats=None, recent=None):
+        seed=471, steps=300, device='cuda', brushes=None, stats=None, recent=None, preview=None):
     """Fit a joint detector. For a correction, pass initial and replay the labels."""
     if not isinstance(steps, int) or steps < 1:
         raise ValueError('Choose a positive number of steps')
@@ -323,6 +323,8 @@ def fit(images, labels, masks, *, diameters=DIAMETERS, names=NAMES, negatives=No
         torch.nn.utils.clip_grad_norm_(net.parameters(), 5.)
         opt.step()
         history.append(loss.detach())
+        if preview is not None:
+            preview(net, i+1)
     if not torch.stack(history).isfinite().all():
         raise ValueError('Nonfinite joint YOLO fit')
     if stats is not None:

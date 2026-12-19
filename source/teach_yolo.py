@@ -13,6 +13,7 @@ import json
 import math
 import os
 from pathlib import Path
+import secrets
 from tempfile import TemporaryDirectory, NamedTemporaryFile
 from threading import RLock
 from time import perf_counter
@@ -579,7 +580,39 @@ def native_bf16(device):
         return torch.cuda.is_bf16_supported()
 
 
-def _train(train,labels,brush,device,weights,seed,steps,*,pretrained=True,junk=None,initial=None,light=False,bands=None,cancel=None):
+def _live_preview(progress,steps,shape,device,score):
+    """Score at most two snapshots of the visible image. No snapshots on short fits."""
+    if progress is None or steps<64:
+        return None
+    # Two extra forward passes on 64 tiles cost at most 10% of the
+    # forward tiles in a normal 160-step fit. Avoid large grids entirely.
+    tiles=math.prod(1+math.ceil(max(0,n-SIDE)/200) for n in shape)
+    if tiles>64:
+        return None
+    interested,send=progress
+    checkpoints=(steps//2,3*steps//4)
+    def preview(net,step):
+        if step not in checkpoints or not interested.is_set():
+            return
+        interested.clear()
+        try:
+            check_grid([shape],device,training=False)
+            # Evaluation can mutate the detection head's cached anchors.
+            # Isolate those, batch statistics, training mode and RNG state.
+            devices=[device] if device.type=='cuda' else []
+            with torch.random.fork_rng(devices=devices),torch.inference_mode():
+                picks=score(deepcopy(net).eval())
+        except (ValueError,RuntimeError,MemoryError):
+            # A temporary shortage of memory or unstable intermediate
+            # predictions must not prevent the normal final fit.
+            return
+        if len(picks)<=4096:
+            send((picks,dict(model_id='draft-'+secrets.token_hex(16),steps=step,
+                             total_steps=steps,provisional=True,trained=False)))
+    return preview
+
+
+def _train(train,labels,brush,device,weights,seed,steps,*,pretrained=True,junk=None,initial=None,light=False,bands=None,cancel=None,preview=None):
     net=initial if initial is not None else _model(weights,device,seed,pretrained)
     crops=_Crops(train,labels,device,seed,brush,junk,bands=bands)
     anchors,strides=_anchors(device)
@@ -616,6 +649,8 @@ def _train(train,labels,brush,device,weights,seed,steps,*,pretrained=True,junk=N
         torch.nn.utils.clip_grad_norm_(net.parameters(),5.)
         opt.step()
         history.append(loss.detach())
+        if preview is not None:
+            preview(net,i+1)
     values=torch.stack(history).cpu().numpy()
     if not np.isfinite(values).all():
         raise ValueError('Nonfinite YOLO fit')
@@ -1010,6 +1045,8 @@ class YoloEngine:
     def two_stage(self):
         return self._managed and os.environ.get('LIVE_PICKER_TWO_STAGE','1')!='0'
 
+    live_previews=two_stage
+
     def __init__(self,device,*,managed=False):
         self.device=torch.device(device)
         self._models=OrderedDict()
@@ -1054,7 +1091,7 @@ class YoloEngine:
         return self._bank
 
     def score(self,images,marks,field,diameter,*,strokes=(),masks=None,start_model=None,library=None,
-              light=False,calibration_source=None,ranking='yolo',provisional=False,cancel=None):
+              light=False,calibration_source=None,ranking='yolo',provisional=False,cancel=None,progress=None):
         if ranking not in ('yolo','combined'):
             raise ValueError('Choose YOLO only or combined scoring.')
         start=perf_counter()
@@ -1151,6 +1188,9 @@ class YoloEngine:
                 if junk:options['junk']=junk
                 if light:options['light']=True
                 if cancel is not None:options['cancel']=cancel
+                if progress is not None and self.live_previews and ranking=='yolo' and not light:
+                    options['preview']=_live_preview(progress,steps,geometry(images[field].shape,diameter)[0],
+                                                       self.device,lambda net: predict(net,images[field],diameter))
                 net,loss=_train(*prepared,self.device,weight_path(),SEED+depth,steps,**options)
                 del prepared,junk
             prior=dict(positives=positives,negatives=len(marks)-positives,fields=len(keys),

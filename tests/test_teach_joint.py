@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -81,6 +82,30 @@ class LiveJointTests(unittest.TestCase):
             score([dict(self.labels[0], x=17.), self.labels[1]])
             self.assertIsNone(fit.call_args.kwargs['initial'])
             self.assertIsNone(self.engine.get_model(y.state_id(models[0])))
+
+    def test_progress_scores_only_the_visible_image_with_the_same_species_and_gaps(self):
+        ready, updates = Event(), []
+        ready.set()
+        def train(*args, preview, steps, **kwargs):
+            net = torch.nn.Linear(2, 2)
+            preview(net, steps//2)
+            self.assertTrue(net.training)
+            self.assertFalse(self.engine._models)
+            return net.eval()
+        rows = [np.array([[8, 9, .76, .62]]), np.array([[21, 19, .87, .23]])]
+        with patch.dict(os.environ, LIVE_PICKER_TWO_STAGE='1'), \
+             patch.object(joint, 'fit', side_effect=train), \
+             patch.object(joint, 'predict', return_value=rows) as predict:
+            picks, info = self.engine.score(self.images, self.labels, 12, 14., progress=(ready, updates.append))
+        self.assertEqual(predict.call_count, 2)
+        for call in predict.call_args_list:
+            self.assertIs(call.args[1], self.images[12])
+            self.assertEqual(call.kwargs['gap_species'], {0, 1})
+        (draft, meta), = updates
+        self.assertEqual(draft, picks)
+        self.assertEqual([p['score_gap'] for p in draft], [.23, .62])
+        self.assertIsNone(self.engine.get_model(meta['model_id']))
+        self.assertIsNotNone(self.engine.get_model(info['model_id']))
 
     def test_brush_bits_share_the_tile_transform_and_protect_centres(self):
         strokes = [dict(field=4, points=[[2., 15.5], [56., 15.5]], radius=3., species=k)

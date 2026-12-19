@@ -461,6 +461,14 @@ const traceLength = t => t.length_A ?? length(t.points);
 let state, field=0, group='predicted', index=0, img=null, loadId=0;
 let tool='select', draft=null, drag=null, space=false, hidden=false, cursor=null;
 let sending=false, resetting=false, following=null, poll, drawing=false, filtered=[];
+// Keep the uncommitted overlay out of revision history, training and downloads.
+let pendingEdit=null;
+function displayedLabels() {
+  const labels=current().labels;
+  if (!pendingEdit) return labels;
+  const remaining=labels.filter(t=>t.id!==pendingEdit.id);
+  return pendingEdit.action==='remove' ? remaining : [...remaining,pendingEdit];
+}
 let presets=[], refitMethod, switching=false, joinStatus='';
 let ridgeMap, ridgeFetch;
 let lengthBank=null, lengthPreview=null;
@@ -519,6 +527,7 @@ async function request(body,path=api,signal) {
     const name=state?.sample||new URLSearchParams(location.search).get('sample');
     if(name)url.searchParams.set('sample',name);
     if(state)url.searchParams.set('review',state.review_id);
+    if(path===api && state?.poll_cursor)url.searchParams.set('cursor',state.poll_cursor);
   }
   const result = await fetch(url,body ? {method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({version:state.version,...body,review:state.review_id}),signal} : {cache:'no-store',signal});
@@ -1092,8 +1101,9 @@ function controls() {
     $('track').prepend(new Option(list().length ? 'Choose…' : 'None',''));
     $('track').value='';
   } else $('track').value=String(index);
-  put('decision',!chosen ? '' : mark ? mark.kind==='keep' ? 'Accepted' : 'Rejected' : 'Unreviewed');
-  $('decision').style.color = colors[mark?.kind || 'selected'];
+  put('decision',pendingEdit ? (pendingEdit.action==='remove' ? 'Removing…' : pendingEdit.kind==='keep' ? 'Accepting…' : 'Rejecting…') :
+    !chosen ? '' : mark ? mark.kind==='keep' ? 'Accepted' : 'Rejected' : 'Unreviewed');
+  $('decision').style.color = colors[(pendingEdit || mark)?.kind || 'selected'];
   const measured=chosen ? traceLength(chosen) : null;
   put('length',chosen ? Number(measured.toFixed(2))+' Å' : '—');
   $('length').title=!chosen ? '' : measured+' Å'+(chosen.length_A!=null ?
@@ -1104,7 +1114,8 @@ function controls() {
   $('reject').disabled = !canEdit() || !chosen || mark?.kind==='junk';
   $('remove').hidden = !mark;
   $('remove').disabled = !canEdit();
-  const train = state.fields[0].labels;
+  const labels=displayedLabels();
+  const train = field===0 ? labels : state.fields[0].labels;
   const positive = train.filter(t => t.kind==='keep').length;
   $('clear-training').hidden = !current().training || (!train.length && !state.round);
   $('clear-training').disabled = busy || !!draft || !img;
@@ -1149,8 +1160,8 @@ function controls() {
   put('training','Field 1 · Training');
   put('np',predictions(current()).length);
   put('nr',current().refs.length);
-  put('nk',current().labels.filter(t => t.kind==='keep').length);
-  put('nj',current().labels.filter(t => t.kind==='junk').length);
+  put('nk',labels.filter(t => t.kind==='keep').length);
+  put('nj',labels.filter(t => t.kind==='junk').length);
   put('calibration',fmt(state.psize,2,' Å/px')+(production()?' · Width ':' · Diameter ')+fmt(state.diameter,1,' Å')+
     ' · Segment spacing '+fmt(state.spacing,1,' Å'));
   if (production()) put('export-note',(state.input==='denoised'?'Denoised':'Original')+' · Only field 1 trains the detector.');
@@ -1163,24 +1174,54 @@ function controls() {
   paint();
 }
 
+// Keep only the current review image and its neighbours, allowing about
+// 96 MiB for decoded RGBA. Navigating to a pending image reuses its request.
+const images=new Map();
+function fieldImage(i,background=false) {
+  const url=new URL(state.fields[i].image,location.href);
+  if (url.origin!==location.origin) throw new Error('Expected a local micrograph URL.');
+  url.searchParams.set('review',state.review_id);
+  let entry=images.get(i);
+  if (!entry || entry.image.src!==url.href) {
+    const {width,height}=state;
+    const image=new Image();
+    image.fetchPriority=background ? 'low' : 'high';
+    image.src=url.href;
+    entry={image};
+    images.set(i,entry);
+    entry.ready=image.decode().then(()=>{
+      if (image.naturalWidth!==width || image.naturalHeight!==height) throw new Error('Unexpected micrograph size.');
+      return image;
+    }).catch(e=>{
+      if (images.get(i)===entry) images.delete(i);
+      throw e;
+    });
+  }
+  if (!background) entry.image.fetchPriority='high';
+  return entry.ready;
+}
 async function loadField(i,link=null) {
   if (!state.fields[i] || draft || sending) return;
   const ticket = ++loadId;
+  const direction=i>=field ? 1 : -1;
   field=i;
   img=drag=cursor=focusedBridge=null;
   tool='select';
   firstVisible();
   options(); metrics(); controls(); fit();
   $('loading').hidden=false;
+  const pos=filtered.indexOf(i);
+  const slots=Math.max(0,Math.floor(96*1024*1024/(4*state.width*state.height))-1);
+  const neighbours=pos<0 || navigator.connection?.saveData ? [] :
+    [filtered[pos+direction],filtered[pos-direction]].filter(j=>j!=null).slice(0,slots);
+  for (const [j,entry] of images) {
+    if (j===i || neighbours.includes(j)) continue;
+    images.delete(j);
+    if (!entry.image.complete) entry.image.removeAttribute('src');
+  }
   try {
-    const url=new URL(current().image,location.href);
-    url.searchParams.set('review',state.review_id);
-    if (url.origin!==location.origin) throw new Error('Expected a local micrograph URL.');
-    const image=new Image();
-    image.src=url.href;
-    await image.decode();
+    const image=await fieldImage(i);
     if (ticket!==loadId) return;
-    if (image.naturalWidth!==state.width || image.naturalHeight!==state.height) throw new Error('Unexpected micrograph size.');
     img=image;
     $('loading').hidden=true;
     const label=link?.get('label');
@@ -1192,6 +1233,10 @@ async function loadField(i,link=null) {
     controls();
     if (target>=0 && link.get('preview')==='smooth') smoothTrace();
     requestAnimationFrame(() => { window.filamentReady=true; });
+    for (const j of neighbours) {
+      if (ticket!==loadId || document.hidden) return;
+      try { await fieldImage(j,true); } catch { /* Retry when selected. */ }
+    }
   } catch(e) {
     if (ticket===loadId) { $('loading').hidden=true; error('Cannot display field '+(field+1)+'. '+e.message); }
   }
@@ -1200,16 +1245,37 @@ function pollFit() {
   clearTimeout(poll);
   if (state?.busy) poll=setTimeout(() => sync(),state.progress ? 250 : 800);
 }
+function mergeReply(reply) {
+  if (!reply.field_updates) return reply;
+  const {base_cursor,base_version,field_updates,...metadata}=reply;
+  if (state.review_id!==reply.review_id || (base_cursor ?
+      base_cursor!==state.poll_cursor || state.version!==reply.version :
+      base_version!==state.version)) throw new Error('The review changed. Reload to see the latest version.');
+  if (base_cursor && reply.poll_cursor===base_cursor) return state;
+  const fields=state.fields.slice();
+  for (const [i,update] of field_updates) fields[i]={...fields[i],...update};
+  return base_cursor ? {...state,...metadata,fields} : {...metadata,fields};
+}
 let ticket=0;
 async function sync(body,after) {
   if (sending || (body && locked())) return;
   const id=++ticket;
   clearTimeout(poll);
-  if (body) { sending=true; controls(); }
+  if (body) {
+    sending=true;
+    if (body.action==='label' || body.action==='remove') {
+      pendingEdit=body;
+      body={...body,compact:true};
+    }
+    controls();
+  }
   error();
   try {
-    const data=await request(body);
+    const reply=await request(body);
     if (ticket!==id) return;
+    const data=mergeReply(reply);
+    if (data===state) return;
+    pendingEdit=null;
     const first=!state;
     const prior=state && selected();
     if (first || body?.action==='model' || methodOf(state)!==methodOf(data) || state.model_id!==data.model_id) refitMethod=null;
@@ -1241,6 +1307,7 @@ async function sync(body,after) {
     }
   } catch(e) {
     if (ticket!==id) return;
+    pendingEdit=null;
     const inLibrary=$('models-dialog').open;
     if (!inLibrary) error(e.message);
     if (body) sending=false;
@@ -1440,16 +1507,16 @@ function render() {
     if (state.join?.enabled && $('originals').checked) {
       for (const t of current().originals || []) line(t.points,'#dde5edcc',1.4);
     }
-    for (const g of groups) for (const t of g==='predicted' ? predictions(current()) : current()[g]) {
+    for (const g of groups) for (const t of g==='predicted' ? predictions(current()) : g==='labels' ? displayedLabels() : current()[g]) {
       if (!visible(g,t)) continue;
-      if (draft?.smoothed && (t===selected() || (g==='labels' && t.id===draft.id))) continue;
+      if (!pendingEdit && draft?.smoothed && (t===selected() || (g==='labels' && t.id===draft.id))) continue;
       const color=colors[layer(g,t)];
-      line(t.points,color,g==='labels' ? 2.4 : 1.6,g==='refs');
+      line(t.points,color,g==='labels' ? 2.4 : 1.6,g==='refs' || t===pendingEdit);
       if ($('segments').checked || t.points.length===1) dots(t.points,color,clamp(k*state.spacing/state.psize*.3,1.4,2.35));
       if (g==='predicted') for (const bridge of t.bridges || []) line(bridge,colors.bridge,2.6,true);
     }
     const t=selected();
-    if (!draft && t && visible(group,t) &&
+    if (!draft && !pendingEdit && t && visible(group,t) &&
         (group!=='predicted' || !lengthPreview || predictions(current()).some(r=>r.id===t.id))) {
       // Rings at both endpoints keep the selected trace's original colour visible.
       for (const [x,y] of [t.points[0],t.points[t.points.length-1]]) {
@@ -1458,7 +1525,7 @@ function render() {
         ctx.strokeStyle=colors.selected;ctx.lineWidth=2.4/k;ctx.stroke();
       }
     }
-    if (draft) {
+    if (draft && !pendingEdit) {
       const p=draft.points;
       const preview=drag?.moved && drag.guide || (!following?.smooth && following);
       const guide=preview || (drag?.moved && drag.node>=0 ? null : draft.guide);

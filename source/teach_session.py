@@ -5,13 +5,14 @@ All positions are image pixels from the upper left corner. A draft rectangle
 is display-only. Completed rectangles supervise only the U-Net when enabled.
 The journal contains explicit human actions and no model suggestions.
 """
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
 import math
 from pathlib import Path
+from queue import Empty, Queue
 import secrets
 from threading import Event, Lock
 from time import perf_counter
@@ -228,9 +229,11 @@ class _YoloTask:
     provisional: bool = False
     cancel: Event | None = None
 
-    def run(self):
+    def run(self,progress=None):
         _,_,field,diameter,_ = self.key
         options = dict(strokes=self.strokes)
+        if progress is not None:
+            options['progress']=progress
         if self.cancel is not None:
             if self.cancel.is_set():
                 raise ValueError('YOLO preview superseded. Score the current annotations again.')
@@ -272,7 +275,9 @@ class TeachingSession:
         self.preview_unet = None
         self.preview_template = None
         self.preview_yolo = None
-        self.proposal = None
+        # Keep the quick preview and both checkpoints while a grouped edit
+        # from any of those overlays may still be in flight.
+        self.proposals = deque(maxlen=3)
         self.cancel_fit = Event()
         # The last scored revision may still supply coordinates for paused
         # review. It never authorizes a production run after labels change.
@@ -586,17 +591,27 @@ class TeachingSession:
             if previous_species!=self.species:
                 # Do not reuse a worker or paused overlay across channel changes.
                 self.engines.pop('C',None)
-                self.review_snapshot = self.proposal = None
+                self.review_snapshot = None
+                self.proposals.clear()
             if (previous_start!=self.start_model or e['op']=='reset'
                     or (not self.start_model and not any(m['kind']=='positive' for m in self.marks))
                     or (self.review_snapshot and self.review_snapshot.diameter!=self.source.diameter)):
-                self.review_snapshot = self.proposal = None
-            if self.proposal and self.proposal['diameter']!=self.source.diameter:
-                self.proposal = None
+                self.review_snapshot = None
+                self.proposals.clear()
+            if self.proposals and self.proposals[-1]['diameter']!=self.source.diameter:
+                self.proposals.clear()
         except Exception:
             self.events,self.cursor,self.version = previous
             self.replay()
             raise
+        # Return the exact journal action only after the atomic save. A click
+        # shouldn't rescan the model library or resend every field and label.
+        if e.get('delta') is True and e['op'] in ('add','remove','stroke','accept','reject'):
+            unused = self.unused()
+            return dict(sample=self.source.name,version=self.version,delta=a,
+                        canUndo=True,canRedo=False,can_save_model=False,
+                        examples=len(unused),exampleField=unused[0]['field'] if unused else None,
+                        regions=self.regions.copy())
         return self.state()
 
 
@@ -679,7 +694,8 @@ class TeachingSession:
             self.model_input = kind
             self.cancel_fit.set()
             self.cancel_fit = Event()
-            self.review_snapshot = self.proposal = None
+            self.review_snapshot = None
+            self.proposals.clear()
             self.preview_unet = self.preview_template = self.preview_yolo = None
         self.active_engine = engine
         return kind,engine,field,highpass,count,ranking
@@ -815,8 +831,9 @@ class TeachingSession:
         if request.get('provisional') is True:
             # A selection can straddle the final response. Resolve it against
             # the exact draft list the user saw, even if the ranking changed.
-            draft=self.proposal
             v=request.get('frozen_version',self.version)
+            draft=next((p for p in reversed(self.proposals)
+                        if p['model_id']==model and p['field']==field and p['version']==v),None)
             if (type(request.get('version')) is not int or type(v) is not int
                     or ('frozen_version' in request and v>=self.version)
                     or not draft or draft['version']!=v or self.active_engine!='C'
@@ -914,8 +931,8 @@ class TeachingSession:
                 raise ValueError('Unexpected provisional model.')
             # Store coordinates only. The final revision, score cache and
             # immutable training parent remain untouched.
-            self.proposal = dict(field=field,input=kind,version=self.version,diameter=diameter,
-                                 model_id=info['model_id'],picks=picks)
+            self.proposals.append(dict(field=field,input=kind,version=self.version,diameter=diameter,
+                                       model_id=info['model_id'],picks=picks))
             return dict(sample=self.source.name,engine='C',input=kind,version=self.version,
                         field=field,pu_count=None,ms=(perf_counter()-task.start)*1000,
                         info=dict(info,cached=False,diameter_A=diameter*self.source.pixel),picks=picks)
@@ -973,6 +990,7 @@ class TeachingRoom:
         self.similarity_lock = Lock()
         self.import_lock = Lock()
         self.score_revision = None
+        self.score_progress = None
         self.locals = {}
         self.folder_picker = folder_picker and hub is None
         self.studies = {}
@@ -1018,6 +1036,16 @@ class TeachingRoom:
         can supersede queued fits before they capture any image data. Edits,
         image reads and status calls stay available during a YOLO update.
         """
+        token=req.get('progress_id')
+        if token is not None and (not isinstance(token,str) or not 1<=len(token)<=64):
+            raise ValueError('Invalid preview request.')
+        if req.get('engine')=='progress':
+            # Only the HTTP thread waits. A progress request cannot start
+            # training, select a sample or supersede another revision.
+            active=self.score_progress
+            if active is None or active[0]!=token:
+                return {}
+            return active[1]()
         # Keep the historic internal scorers for reproducible comparisons.
         # An old browser tab must never start another engine by accident.
         if req.get('engine') != 'C':
@@ -1053,6 +1081,20 @@ class TeachingRoom:
             current()
             return session.finish_yolo(task,result)
 
+        def poll():
+            interested.set()
+            try:
+                update=updates.get(timeout=2)
+            except Empty:
+                return {}
+            def deliver():
+                active=self.score_progress
+                if active is None or active[2] is not progress or update is None:
+                    return {}
+                current()
+                return session.finish_yolo(replace(task,provisional=True),update)
+            return pool.submit(deliver).result()
+
         session,selected,ticket = pool.submit(admit).result()
         with self.score_lock:
             task = pool.submit(prepare).result()
@@ -1061,7 +1103,17 @@ class TeachingRoom:
             # No session-pool task waits on this lock or on the CUDA worker.
             # Keep CUDA's per-thread convolution plans hot across browser
             # connections. Only the HTTP thread waits on this worker.
-            result = trainer.submit(task.run).result() if trainer is not None else task.run()
+            progress=None
+            if token and task.ranking=='yolo' and getattr(task.worker,'live_previews',False):
+                updates,interested=Queue(),Event()
+                progress=(interested,updates.put)
+                self.score_progress=(token,poll,progress)
+            try:
+                result = trainer.submit(task.run,progress).result() if trainer is not None else task.run(progress)
+            finally:
+                self.score_progress=None
+                if progress is not None:
+                    updates.put(None)
             return pool.submit(publish).result()
 
     def http_similarity(self,req,pool):
@@ -1159,12 +1211,19 @@ class TeachingRoom:
         if path=='/api/teach/score':
             return s.score(req)
         if path=='/api/teach/edit':
-            return self.describe(s.edit(req))
+            reply = s.edit(req)
+            return reply if 'delta' in reply else self.describe(reply)
         raise ValueError('Unknown teaching endpoint')
 
     def read(self,path,query):
         if path=='/api/teach':
             return self.catalog(),'application/json'
+        # A delayed speculative read must never reopen a previous sample or
+        # replace the active session in the standalone picker.
+        if path=='/api/teach/image' and query.get('prefetch')==['1']:
+            if (self.current is None or self.current.source.name!=query['sample'][0] or
+                    (self.hub is not None and self.owner is not self.hub.sample)):
+                raise ValueError('The open sample changed.')
         s = self.get(query['sample'][0])
         if path=='/api/teach/state':
             return self.describe(s.state()),'application/json'

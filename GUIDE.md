@@ -55,7 +55,11 @@ Open **Train & preview**, select the model input and mark clear centres. Reject 
 | Select individual suggestions | Shift-click or Space. Selections persist across pages of this micrograph |
 | Apply a group edit | **A** accepts, **X** rejects, Esc clears the selection. Undo reverses the group |
 
-The gallery pauses while the model updates. Each fit uses your current labels and chosen starting weights. **YOLO only** is the fastest order. The optional **Combined score** can demote junk and views similar to rejected picks. Check that rare target views survive. The preview cutoff still uses YOLO confidence.
+Particle labels appear immediately. You can keep marking or change images while **Saving** is visible. Wait for saving to finish before closing the tab. If a save is interrupted, check the latest labels before continuing.
+
+The gallery dims old suggestions during a fit. Longer fits can show **Provisional picks** for the current image. You can review them while training continues. Saving a model, exporting and starting a full run require the final fit.
+
+**YOLO only** is the fastest order. The optional **Combined score** can demote junk and views similar to rejected picks. Check that rare target views survive. The preview cutoff still uses YOLO confidence.
 
 ### Multispecies YOLO
 

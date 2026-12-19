@@ -340,10 +340,19 @@ class FilamentSession:
         paths = self._paths(i,self.current,self.model)
         return paths if before_length else [p for p in paths if p['length_A']>=self.current['min_length_A']]
 
-    def state(self):
+    def state(self, cursor=None):
         if self._staging is not None:
             # Publication replaces whole rows. Hand the HTTP writer an immutable
             # snapshot while subsequent fields finish on the coordinator.
+            stage = self._staging
+            if cursor in self._stage_offsets:
+                # A provisional trace and its replacement may arrive between
+                # polls. Only send the latest paths for each changed field.
+                changed = sorted(set(self._stage_changes[self._stage_offsets[cursor]:]))
+                return dict(review_id=self.identity,version=self.version,base_cursor=cursor,
+                            poll_cursor=stage['poll_cursor'],progress=stage['progress'].copy(),
+                            field_updates=[(i,{k:stage['fields'][i][k] for k in
+                                               ('preview_kind','predicted','originals')}) for i in changed])
             return dict(self._staging,fields=self._staging['fields'].copy(),
                         progress=self._staging['progress'].copy())
         cur, config = self.current, self.config
@@ -489,8 +498,11 @@ class FilamentSession:
         progress = dict(stage='training',field=visible,ready=0,total=total)
         fields = [dict(row,predicted=[],originals=[],metrics=None,preview_kind=None)
                   for row in state['fields']]
+        cursor = secrets.token_hex(12)
+        self._stage_changes = []
+        self._stage_offsets = {cursor:0}
         self._staging = dict(state,fields=fields,busy=True,pending=True,can_save_model=False,
-                             progress=progress,error=None,ridge=False,summary=None)
+                             progress=progress,error=None,ridge=False,summary=None,poll_cursor=cursor)
         def publish(kind,i,raw,ridge):
             if self._staging is None or self._staging['progress'] is not progress:
                 return
@@ -503,6 +515,10 @@ class FilamentSession:
             if cur['join']['enabled']:
                 row['originals'] = [t for t in raw if t['score']>=cur['threshold']]
             fields[i] = row
+            self._stage_changes.append(i)
+            cursor = secrets.token_hex(12)
+            self._stage_offsets[cursor] = len(self._stage_changes)
+            self._staging['poll_cursor'] = cursor
             if kind=='full':
                 progress['ready'] += 1
                 progress['stage'] = 'scoring'
@@ -552,8 +568,20 @@ class FilamentSession:
                 cur['join'] = options
                 self.commit(cur)
         elif action in ('label','remove'):
+            previous = self.current
             self.label(cur,event)
             self.commit(cur)
+            if event.get('compact') is True:
+                # Edits affect only one field. A rejection can change which
+                # fragments are joined, but never the source or reference.
+                state = self.state()
+                i = event['field']
+                row = state.pop('fields')[i]
+                update = dict(labels=row['labels'])
+                if (cur['join']['enabled'] and not cur['join'].get('ignore_rejections')
+                        and rejected_paths(previous['labels'][i])!=rejected_paths(cur['labels'][i])):
+                    update.update(predicted=row['predicted'],metrics=row['metrics'])
+                return dict(state,base_version=event['version'],field_updates=[(i,update)])
         elif action in ('start_model','clear_training','refit'):
             parent = None
             # Keep numerical settings in the journal so undo and reopening

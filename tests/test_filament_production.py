@@ -80,6 +80,26 @@ class FilamentProductionTests(unittest.TestCase):
         opts = dict(version=self.s.version, model_id=self.s.model['key'])
         return snapshot(self.s, folder, **{**opts, **kw})
 
+    def test_compact_edits_preserve_all_other_review_state(self):
+        state = self.open()
+        def apply(action, **kw):
+            packet = self.send(action,field=1,compact=True,**kw)
+            self.assertNotIn('fields',packet)
+            self.assertEqual(packet.pop('base_version'),state['version'])
+            [(i,change)] = packet.pop('field_updates')
+            self.assertEqual(i,1)
+            self.assertEqual(set(change),{'labels'})
+            state['fields'][i].update(change)
+            state.update(packet)
+            self.assertEqual(state,self.s.state())
+        apply('label',kind='keep',points=self.line)
+        uid = state['fields'][1]['labels'][0]['id']
+        apply('label',kind='junk',id=uid,points=[[12,11],[80,13]])
+        stale = dict(action='remove',field=1,id=uid,compact=True,version=state['version']-1)
+        self.assertRaisesRegex(ValueError,'changed',self.s.edit,stale,self.trainer,self.coordinator)
+        self.assertEqual(state,self.s.state())
+        apply('remove',id=uid)
+
     def check_replay(self, kind, method):
         state = self.open(kind)
         self.assertTrue(state['production'])
@@ -193,6 +213,17 @@ class FilamentProductionTests(unittest.TestCase):
                     self.assertEqual(busy['progress']['stage'],'training')
                     self.assertTrue(started.wait(15))
                     provisional = self.coordinator.submit(self.s.state).result()
+                    def poll(view):
+                        return self.coordinator.submit(self.s.state,view['poll_cursor']).result()
+                    delta = poll(busy)
+                    self.assertNotIn('fields',delta)
+                    self.assertEqual(delta['base_cursor'],busy['poll_cursor'])
+                    self.assertEqual(delta['poll_cursor'],provisional['poll_cursor'])
+                    [(i,change)] = delta['field_updates']
+                    self.assertEqual(i,1)
+                    self.assertEqual(dict(busy['fields'][i],**change),provisional['fields'][i])
+                    self.assertEqual(poll(provisional)['field_updates'],[])
+                    self.assertEqual(self.coordinator.submit(self.s.state,'stale').result(),provisional)
                     self.assertEqual(provisional['progress']['stage'],'provisional')
                     self.assertEqual(provisional['fields'][1]['preview_kind'],'provisional')
                     self.assertTrue(provisional['fields'][1]['predicted'])
@@ -205,6 +236,11 @@ class FilamentProductionTests(unittest.TestCase):
                     finish_training.set()
                     self.assertTrue(tracing.wait(15))
                     partial = self.coordinator.submit(self.s.state).result()
+                    # Clients can miss a poll without losing a full replacement
+                    # or showing the superseded provisional paths.
+                    for base in (busy,provisional):
+                        [(i,change)] = poll(base)['field_updates']
+                        self.assertEqual(dict(base['fields'][i],**change),partial['fields'][i])
                     self.assertEqual(partial['progress'],dict(stage='scoring',field=1,ready=1,total=2))
                     self.assertEqual([f['preview_kind'] for f in partial['fields']],[None,'full'])
                     self.assertEqual(provisional['fields'][1]['preview_kind'],'provisional')
@@ -214,6 +250,7 @@ class FilamentProductionTests(unittest.TestCase):
                     finish_tracing.set()
                 self.trainer.submit(lambda:None).result()
                 final = self.coordinator.submit(self.s.state).result()
+                self.assertEqual(poll(partial),final)
             self.assertIsNone(final['error'])
             self.assertFalse(final['pending'] or final['busy'])
             self.assertNotIn('progress',final)
@@ -297,6 +334,13 @@ class FilamentProductionTests(unittest.TestCase):
             self.assertEqual(len(expected),1)
             self.assertTrue(expected[0]['bridges'])
             self.assertFalse(rejected)
+            packet = self.send('remove',field=1,id=state['fields'][1]['labels'][0]['id'],compact=True)
+            [(i,change)] = packet['field_updates']
+            self.assertEqual(i,1)
+            self.assertEqual(change['predicted'],expected)
+            self.assertEqual(change['metrics']['pred_traces'],1)
+            self.assertEqual(dict(state['fields'][i],**change),self.s.state()['fields'][i])
+            self.assertEqual(self.send('undo')['fields'],state['fields'])
             meta = self.freeze(self.root)
             self.assertEqual(meta['join'],state['join'])
             self.assertRaisesRegex(ValueError,'settings',load,self.root,dict(meta,join={'enabled':False}))

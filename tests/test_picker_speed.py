@@ -2,6 +2,7 @@
 """Two-stage training, tile filtering, cache bounds and frozen precision."""
 from unittest import TestCase
 from unittest.mock import patch
+from threading import Event
 import os
 
 import numpy as np
@@ -107,6 +108,39 @@ class PerformanceTests(TestCase):
             info=self.score([self.mark,self.neg],provisional=True)
             self.assertFalse(info['provisional'])
             self.assertEqual(info['new_steps'],y.STEPS)
+
+    def test_training_snapshots_are_bounded_and_isolated(self):
+        device=torch.device('cpu')
+        ready=Event()
+        updates=[]
+        net=nn.Sequential(nn.BatchNorm2d(1),nn.Dropout())
+        net.train()
+        net[0].eval()
+        before=y.state_id(net)
+        seed=torch.random.get_rng_state().clone()
+        def score(model):
+            self.assertFalse(model.training)
+            self.assertIsNot(model,net)
+            model[0].running_mean.fill_(5)
+            return [dict(x=float(torch.rand(())),y=4.,score=.75)]
+        def preview(steps,shape):
+            return y._live_preview((ready,updates.append),steps,shape,device,score)
+        self.assertIsNone(preview(8,(100,100)))
+        self.assertIsNone(preview(160,(4096,4096)))
+        snapshot=preview(160,(400,400))
+        snapshot(net,80)
+        self.assertEqual(updates,[])
+        ready.set()
+        for i in range(1,161):
+            snapshot(net,i)
+            if i==100:
+                ready.set()
+        self.assertEqual([info['steps'] for _,info in updates],[80,120])
+        self.assertTrue(all(info['provisional'] and not info['trained'] for _,info in updates))
+        self.assertNotEqual(updates[0][1]['model_id'],updates[1][1]['model_id'])
+        self.assertEqual(before,y.state_id(net))
+        self.assertTrue(net.training and not net[0].training)
+        self.assertTrue(torch.equal(seed,torch.random.get_rng_state()))
 
     def test_unchanged_model_skips_band_preparation_after_eviction(self):
         self.mock_fit()

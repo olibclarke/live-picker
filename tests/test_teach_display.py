@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Regression tests for physical display units and independent inference inputs."""
 from io import BytesIO
+import json
 from pathlib import Path
+import shutil
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -11,7 +14,7 @@ from PIL import Image
 import torch
 
 from teach_display import Display, lowpass, standardize, render
-from teach_session import Source, TeachingSession
+from teach_session import ROOT, Source, TeachingRoom, TeachingSession
 
 
 class DisplayTests(unittest.TestCase):
@@ -41,6 +44,42 @@ class DisplayTests(unittest.TestCase):
             self.assertTrue(np.all(np.diff(out.astype(int))>0))
             self.assertEqual(out[0,4],128)
         np.testing.assert_array_equal(standardize(np.full((16,31),7.,np.float32)),0)
+
+    @unittest.skipUnless(shutil.which('node'), 'Optional JavaScript runtime unavailable')
+    def test_browser_tone_curve_matches_reference_at_every_slider_position(self):
+        html = (ROOT/'teach_review.html').read_text()
+        curve = html[html.index('function contrastLUT('):html.index('function makeContrastRenderer(')]
+        script = ('const clamp=(x,a,b)=>Math.max(a,Math.min(x,b));\n'+curve+
+                  'console.log(JSON.stringify(Array.from({length:43},(_,i)=>[...contrastLUT((8+i)/20)])))')
+        tables = json.loads(subprocess.check_output(['node','-e',script], timeout=10))
+        tail = np.geomspace(1e-6,1e6,8192,dtype=np.float32)
+        z = np.concatenate((-tail[::-1], [np.float32(0)], tail))[None,:]
+        neutral = np.asarray(Image.open(BytesIO(render(z,1.))))
+        for step,table in enumerate(tables,8):
+            gain = step/20
+            reference = np.asarray(Image.open(BytesIO(render(z,gain))))
+            mapped = np.asarray(table)[neutral]
+            # Only the browser rounds the neutral PNG before applying gain.
+            self.assertLessEqual(int(np.max(np.abs(mapped-reference))), 0 if gain==1 else 2)
+            self.assertTrue(np.all(np.diff(mapped)>=0))
+
+    def test_prefetch_cannot_switch_active_sample(self):
+        with TemporaryDirectory() as tmp:
+            room = TeachingRoom(studies=False)
+            plane = np.arange(64,dtype=np.float32).reshape(8,8)
+            for name in ('first','second'):
+                room.register(Source(name,name,2.,16.,{0:dict(training=True,width=8,height=8)},
+                                     [],name,Path(tmp)/(name+'.json'),lambda i:plane,None,lambda i:None))
+            path = '/api/teach/image'
+            query = dict(sample=['first'],field=['0'],prefetch=['1'])
+            with self.assertRaises(ValueError):
+                room.read(path,query)
+            room.get('first')
+            self.assertEqual(room.read(path,query),room.read(path,dict(sample=['first'],field=['0'])))
+            active = room.get('second')
+            with self.assertRaises(ValueError):
+                room.read(path,query)
+            self.assertIs(room.current,active)
 
     def test_only_input_selection_changes_training(self):
         with TemporaryDirectory() as tmp:

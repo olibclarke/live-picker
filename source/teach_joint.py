@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 import math
+import os
 from threading import RLock
 from time import perf_counter
 
@@ -92,6 +93,10 @@ def _examples(revision, images, masks, strokes, diameters, previous=None):
 
 class JointEngine:
     """Cache exact fits for undo and fine-tune compatible additions in place of a full fit."""
+    @property
+    def live_previews(self):
+        return os.environ.get('LIVE_PICKER_TWO_STAGE','1')!='0'
+
     def __init__(self, device, species, pixel):
         self.device = torch.device(device)
         self.names = tuple(s['name'] for s in species)
@@ -110,7 +115,7 @@ class JointEngine:
             return next((net for net, info in self._models.values()
                          if info['model_id'] == model_id), None)
 
-    def _fit(self, revision, images, masks, strokes, previous, initial):
+    def _fit(self, revision, images, masks, strokes, previous, initial, field, progress):
         train, positive, negative, junk, brushes, recent = _examples(
             revision, images, masks, strokes, self.diameters, previous)
         # Keep the two-species GPU benchmark budget for a full fit. Sparse
@@ -130,13 +135,19 @@ class JointEngine:
                     fields=len(train), strokes=len(strokes), species_stats=stats,
                     steps=steps, warm_start=initial is not None, device=str(self.device),
                     recipe=joint.RECIPE, seed=y.SEED, ranking_available=False, trained=True)
+        preview = None
+        if progress is not None and self.live_previews and previous is None:
+            _, scale = joint._geometry(self.diameters)
+            shape = joint.grid_shape(images[field].shape, scale)
+            preview = y._live_preview(progress, steps, shape, self.device,
+                                      lambda net: self._picks(net, images[field], revision))
         net = joint.fit(train, positive, junk, diameters=self.diameters, names=self.names,
                         negatives=negative, initial=initial, brushes=brushes, stats=info, recent=recent,
-                        steps=steps, device=self.device, seed=y.SEED)
+                        steps=steps, device=self.device, seed=y.SEED, preview=preview)
         info['model_id'] = y.state_id(net)
         return net, info
 
-    def score(self, images, marks, field, diameter, *, strokes=(), masks=None):
+    def score(self, images, marks, field, diameter, *, strokes=(), masks=None, progress=None):
         # The session creates a new worker when the schema or input changes.
         # Its single-class diameter is intentionally unused by the joint fit.
         start = perf_counter()
@@ -150,7 +161,7 @@ class JointEngine:
                 previous, initial = next(((old, net) for old, (net, _) in reversed(self._models.items())
                                           if revision.extends(old)), (None, None))
         if cached is None:
-            net, info = self._fit(revision, images, masks, strokes, previous, initial)
+            net, info = self._fit(revision, images, masks, strokes, previous, initial, field, progress)
             with self._lock:
                 self._models[revision] = net, info
                 while len(self._models) > 4:
@@ -158,10 +169,14 @@ class JointEngine:
         ready = perf_counter()
         _,scale = joint._geometry(self.diameters)
         y.check_grid([joint.grid_shape(images[field].shape,scale)],self.device,training=False)
-        all_rows = joint.predict(net, images[field], self.diameters, gap_species=revision.represented)
+        picks = self._picks(net, images[field], revision)
+        return picks, dict(info, new_steps=0 if cached else info['steps'], cache_hit=bool(cached),
+                           fit_seconds=ready-start, score_seconds=perf_counter()-ready)
+
+    def _picks(self, net, image, revision):
+        all_rows = joint.predict(net, image, self.diameters, gap_species=revision.represented)
         picks = [dict(x=float(x), y=float(v), score=float(score), species=k, score_gap=float(gap))
                  for k, rows in enumerate(all_rows) if k in revision.represented
                  for x, v, score, gap in rows]
         picks.sort(key=lambda p: -p['score'])
-        return picks, dict(info, new_steps=0 if cached else info['steps'], cache_hit=bool(cached),
-                           fit_seconds=ready-start, score_seconds=perf_counter()-ready)
+        return picks

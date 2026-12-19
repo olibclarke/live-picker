@@ -51,6 +51,42 @@ class AcceptTests(unittest.TestCase):
         return dict(version=result['version'],input=result['input'],field=field,
                     model_id=result['info']['model_id'],indices=[3,1])
 
+    def test_compact_replies_track_journal_without_resending_the_sample(self):
+        group=self.score()
+        actions=[('accept',group),('add',dict(field=0,x=11,y=10,kind='positive')),
+                 ('add',dict(field=1,x=60,y=40,kind='negative')),
+                 ('stroke',dict(field=0,points=[[20,75],[88,99]],radius=6)),
+                 ('remove',dict(index=1))]
+        before=self.s.version
+        with patch.object(self.s.library,'list',side_effect=AssertionError('library rescan')):
+            for op,params in actions:
+                reply=self.edit(op,delta=True,**params)
+                self.assertEqual(reply['delta'],self.s.events[-1])
+                self.assertEqual(reply['sample'],'demo')
+                self.assertEqual(reply['version'],before+1)
+                self.assertTrue(reply['canUndo'])
+                self.assertFalse(reply['canRedo'] or reply['can_save_model'])
+                self.assertFalse({'marks','strokes','fields','model_library'} & reply.keys())
+                with self.assertRaisesRegex(ValueError,'sample changed'):
+                    self.edit('remove',version=before,index=0,delta=True)
+                before+=1
+        self.assertEqual(self.s.marks[0]['x'],11)
+        self.assertEqual(len(self.s.marks),3)
+        back=TeachingSession(self.source)
+        self.assertEqual((back.marks,back.strokes),(self.s.marks,self.s.strokes))
+        self.assertIn('marks',self.edit('undo',delta=True))
+
+    def test_failed_compact_write_does_not_advance_revision(self):
+        before=self.s.version
+        original=self.s.marks.copy()
+        with patch.object(Path,'replace',side_effect=OSError('disk full')):
+            with self.assertRaisesRegex(OSError,'disk full'):
+                self.edit('remove',index=0,delta=True)
+        self.assertEqual(self.s.version,before)
+        self.assertEqual(self.s.marks,original)
+        self.assertEqual(TeachingSession(self.source).marks,original)
+        self.assertEqual(self.edit('remove',index=0,delta=True)['version'],before+1)
+
     def test_original_indices_and_single_undo_persist_across_restarts(self):
         # A filtered, reordered view shows original detector indices 3 and 1.
         request = self.score()

@@ -17,6 +17,8 @@ python source/build_release.py
 
 The tests use generated data and simulated CryoSPARC controllers. No CryoSPARC account or GPU is needed. Tests that require optional libraries or checkpoints may skip. The standard library alone is sufficient for the build step.
 
+To check browser behavior during delayed and failed saves, install the optional Python package `playwright` and run `LIVE_PICKER_TEST_BROWSER=chrome PYTHONPATH=source:tests python -m unittest test_teach_browser` with Chrome installed.
+
 Edit the files under `source/`. The portable launcher uses the same code and HTML as the checkout. When adding a required file, include it in the manifest in `source/build_release.py`. The builder embeds the exact source, tests, notices and build instructions in the single-file launcher. The browser offers this source to users. Keep the offer available in deployments and include all changes needed to build and run your version.
 
 ## Managed installations
