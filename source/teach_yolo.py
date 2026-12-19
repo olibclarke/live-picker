@@ -744,12 +744,62 @@ def _run_model(net,tiles,*,mixed=False):
     return decoded
 
 
+def _grid_nms(rows,spacing):
+    """Exact greedy suppression in parallel rounds. Rows are in stable score order."""
+    xy = rows[:,:2].astype(np.float64)
+    x,y = xy.T
+    cells = np.floor_divide(xy,spacing)
+    cells -= cells.min(axis=0)
+    width,height = map(int,cells.max(axis=0)+3)
+    # One empty cell of padding lets all nine lookups use the same offsets.
+    if width*height > 200_000:
+        return None
+    keys = ((cells[:,1]+1)*width+cells[:,0]+1).astype(np.intp)
+    offsets = np.array([-width-1,-width,1-width,-1,0,1,width-1,width,width+1])
+    grid = np.empty(width*height,dtype=np.intp)
+    pending = np.arange(len(rows))
+    accepted = np.zeros(len(rows)+1,bool)  # last entry represents an empty cell
+    removed = np.zeros(len(rows),bool)
+    radius2 = spacing**2
+    # A long chain of decreasing scores can resolve only one centre per pass.
+    # Bound that case and let the sparse implementation finish from scratch.
+    for _ in range(16):
+        grid.fill(len(rows))
+        here = keys[pending]
+        np.minimum.at(grid,here,pending)
+        neighbours = grid[here[:,None]+offsets]
+        # No earlier pending centre can suppress a winner in its 3x3 neighbourhood.
+        winners = pending[neighbours.min(axis=1)==pending]
+        accepted[winners] = True
+        # Test *every* nearby winner. The highest score can be outside the
+        # radius while a second winner is close enough to suppress this row.
+        r,c = np.nonzero(accepted[neighbours])
+        a,b = pending[r],neighbours[r,c]
+        distance2 = (x[a]-x[b])**2 + (y[a]-y[b])**2
+        # Preserve Python's strict boundary even if vectorized squaring rounds
+        # differently from scalar **2 on a particular platform.
+        if np.any(np.abs(distance2-radius2) <= 1e-14*radius2):
+            return None
+        removed[a[distance2<radius2]] = True
+        pending = pending[~removed[pending]]
+        if not len(pending):
+            return rows[accepted[:-1]]
+    return None
+
+
 def _nms(candidates,spacing,limit=None):
     if not np.isfinite(candidates).all():
         raise ValueError('Nonfinite YOLO prediction')
+    rows = candidates[np.argsort(-candidates[:,2],kind='stable')]
+    # Keep early exit for capped reviews and bound the dense scratch arrays.
+    if (limit is None and 512 <= len(rows) <= 65_536
+            and type(spacing) in (int,float) and spacing >= 1):
+        selected = _grid_nms(rows,spacing)
+        if selected is not None:
+            return [dict(x=x,y=y,score=score) for x,y,score in selected.tolist()]
     cells={}
     keep=[]
-    for x,y,score in candidates[np.argsort(-candidates[:,2],kind='stable')].tolist():
+    for x,y,score in rows.tolist():
         i,j=int(x//spacing),int(y//spacing)
         if any((x-a)**2+(y-b)**2<spacing**2
                for u in range(i-1,i+2) for v in range(j-1,j+2)

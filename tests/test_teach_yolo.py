@@ -346,6 +346,41 @@ class TeachYOLO(unittest.TestCase):
         with self.assertRaises(ValueError):
             y._nms(rows,8.)
 
+    def test_dense_nms_matches_stable_greedy_order(self):
+        rng = np.random.default_rng(410)
+        for spacing in (8.,36.144578,72.):
+            centres = rng.uniform([0,0],[2880,2046],(900,2))
+            xy = np.repeat(centres,12,axis=0)+rng.normal(0,spacing/6,(10800,2))
+            rows = np.column_stack((xy,rng.integers(1,20,len(xy))*.05)).astype(np.float32)
+            # Capped calls use the original greedy loop, even if the cap is unreachable.
+            expected = y._nms(rows,spacing,limit=len(rows))
+            with patch.object(y,'_grid_nms',wraps=y._grid_nms) as grid:
+                self.assertEqual(y._nms(rows,spacing),expected)
+                grid.assert_called_once()
+            ranked = rows[np.argsort(-rows[:,2],kind='stable')]
+            self.assertIsNotNone(y._grid_nms(ranked,spacing))
+            self.assertEqual(y._nms(rows,spacing,limit=10),expected[:10])
+
+    def test_dense_nms_checks_all_winners_and_suppression_chains(self):
+        # The third point sees two winners in adjacent cells. Only the second
+        # winner is in range. The fourth must survive the suppressed third.
+        rows = np.array([[1.,1.,.9],[21.,9.,.8],[14.,9.,.7],[11.,17.,.6]])
+        picked = y._grid_nms(rows,10.)
+        np.testing.assert_array_equal(picked,rows[[0,1,3]])
+        # A long chain hits the round bound. A pair exactly at the spacing
+        # uses the scalar distance check and keeps both centres.
+        chain = np.column_stack((np.arange(600)*9.,np.zeros(600),np.ones(600)))
+        self.assertIsNone(y._grid_nms(chain,10.))
+        self.assertEqual([p['x'] for p in y._nms(chain,10.)],chain[::2,0].tolist())
+        chain[:,0] = np.arange(600)*10.
+        self.assertEqual(len(y._nms(chain,10.)),len(chain))
+        chain[-1,0] = 1e7
+        self.assertEqual(len(y._nms(chain,10.)),len(chain))
+        # NumPy scalar promotion can round distances differently at the boundary.
+        near = np.array([[.50000012,.5,.9],[10.5,.5,.7]]*256,dtype=np.float32)
+        gap = np.float32(10)
+        self.assertEqual(y._nms(near,gap),y._nms(near,gap,limit=len(near)))
+
     def test_availability_and_checksum_without_network(self):
         with TemporaryDirectory() as tmp,patch.object(y,'version') as version, \
              patch.object(y.urllib.request,'urlopen',side_effect=AssertionError('network')):
