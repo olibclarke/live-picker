@@ -4,15 +4,15 @@ Pick single particles and trace curved filaments in cryo-EM micrographs. Mark a 
 
 Live Picker fine-tunes YOLO11n on the workstation. It supports single-species picking, [joint detection of 2–8 species](GUIDE.md#multispecies-yolo) and [filament tracing](GUIDE.md#filaments).
 
-**Start with one RyR1 particle.** Click its centre, then use **Find similar** on a suggestion. Shift-click matching views and accept them together. On a held-out micrograph, lower **Cutoff** to see more candidates.
+**Start with one RyR1 particle.** Pause updates and mark a particle. Switch to **Inspect** and drag the green circle onto the particle centre. Resume updates, choose **Find similar**, then Shift-click matching suggestions and accept them together.
 
 <!-- recording -->
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/ryr1.webp">
-  <img src="docs/demos/ryr1-picking.webp" alt="RyR1 picking with green labels and cyan suggestions. More suggestions appear after three picks are accepted and the model updates.">
+  <img src="docs/demos/ryr1-picking.webp" alt="A green pick moves onto the centre of a RyR1 particle. Accepting three similar particles updates the cyan suggestions. Lowering the cutoff reveals more picks on a held-out image.">
 </picture>
 
-After **Accept 3**, the training image goes from **10 to 25 suggestions** at the same **0.83** cutoff. On the held-out image, lowering the cutoff from **0.83 to 0.46** reveals **15 more suggestions** without retraining. Recorded on real denoised micrographs with training waits shortened.
+After **Accept 3**, the training image goes from **10 to 19 suggestions** at a fixed cutoff of **0.83**. On the held-out image, lowering **Cutoff** from **0.83 to 0.46** reveals **16 more suggestions** without retraining. Recorded on real denoised micrographs with training waits shortened.
 <!-- /recording -->
 
 [View a held-out RyR1 micrograph after 38 labelled centres](docs/screenshots/ryr1.webp).
