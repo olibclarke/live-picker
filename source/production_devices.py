@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Select local CUDA devices for a production run without trusting browser IDs."""
+"""Resolve interactive and production devices against current local permissions."""
 from collections import Counter
 import ctypes
 from dataclasses import dataclass
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ class Card:
     name: str
     pci: tuple
     slot: int | None = None
+    uuid: str | None = None
 
     @property
     def device(self):
@@ -31,6 +33,13 @@ class Card:
     def label(self):
         number = f'CS GPU {self.slot}' if self.slot is not None else f'CUDA {self.id}'
         return f"{number} · {self.name.removeprefix('NVIDIA ')}"
+
+    @property
+    def key(self):
+        # Never bind a checkpoint to a CUDA ordinal or expose a hardware UUID
+        # in the web UI. Old drivers may have only host-local PCI identity.
+        physical = self.uuid or (socket.gethostname(), self.pci, _model(self.name))
+        return sha256(json.dumps(physical).encode()).hexdigest()
 
 
 def _pci(text):
@@ -57,6 +66,7 @@ def _visible():
     if count.value != torch.cuda.device_count():
         raise ValueError('CUDA visibility changed. Restart the picker.')
     cards = []
+    get_uuid = getattr(driver, 'cuDeviceGetUuid_v2', None) or getattr(driver, 'cuDeviceGetUuid', None)
     for i in range(count.value):
         device = ctypes.c_int()
         bus = ctypes.create_string_buffer(32)
@@ -64,8 +74,13 @@ def _visible():
         check(driver.cuDeviceGet(ctypes.byref(device), i))
         check(driver.cuDeviceGetPCIBusId(bus, len(bus), device))
         check(driver.cuDeviceGetName(name, len(name), device))
-        cards.append(Card(i, name.value.decode(), _pci(bus.value.decode())))
-    if len({c.pci for c in cards}) != len(cards):
+        uuid = None
+        if get_uuid:
+            out = ctypes.create_string_buffer(16)
+            check(get_uuid(out, device))
+            uuid = out.raw.hex()
+        cards.append(Card(i, name.value.decode(), _pci(bus.value.decode()), uuid=uuid))
+    if len({c.pci for c in cards}) != len(cards) or len({c.key for c in cards}) != len(cards):
         raise ValueError('GPU devices share a PCI address. Use distinct physical GPUs.')
     return cards
 
@@ -152,7 +167,7 @@ def _restricted(cards, targets):
         if len(matches)!=1 or _model(matches[0].name)!=name:
             raise ValueError('Cannot verify GPU identity against CryoSPARC.')
         c = matches[0]
-        permitted.append(Card(c.id,c.name,c.pci,i))
+        permitted.append(Card(c.id,c.name,c.pci,i,c.uuid))
     return sorted(permitted,key=lambda c:c.id)
 
 
@@ -180,7 +195,7 @@ def inventory(device, connected, instance_info):
 
 def choices(device, connected, instance_info):
     cards = inventory(device, connected, instance_info)
-    return dict(gpus=[dict(id=c.id,name=c.name,label=c.label) for c in cards],
+    return dict(gpus=[dict(id=c.id,name=c.name,label=c.label,key=c.key) for c in cards],
                 message=('This picker uses the CPU.' if not cards else
                          'Only GPUs enabled on the local CryoSPARC worker are listed.' if connected else ''))
 
@@ -191,8 +206,14 @@ def validate(ids):
         raise ValueError('Select distinct GPUs from the available devices.')
 
 
-def select(device, connected, instance_info, ids=None):
+def select(device, connected, instance_info, ids=None, *, saved=None):
     cards = inventory(device, connected, instance_info)
+    if saved is not None:
+        by_key = {c.key:c for c in cards}
+        if (not isinstance(saved,list) or any(not isinstance(k,str) or k not in by_key for k in saved)
+                or len(saved)!=len(set(saved)) or (not saved and cards)):
+            raise ValueError('A saved device is no longer permitted or available. Choose devices again in Resume.')
+        return [by_key[k] for k in saved]
     if ids is None:
         return cards[:1]
     validate(ids)

@@ -179,6 +179,9 @@ class LoginTests(unittest.TestCase):
 
 
 class SetupTests(unittest.TestCase):
+    def setUp(self):
+        self.home=Path(self.enterContext(tempfile.TemporaryDirectory()))
+
     def test_no_setup_during_offline_or_local_checks(self):
         for args in [["--setup","--check"],["--setup","--offline"],["--login","--check"],
                      ["--login","--instance-info","x"],["--instance-info","missing.json","--setup"],
@@ -194,7 +197,8 @@ class SetupTests(unittest.TestCase):
         version = namedtuple("Version","major minor")(3,11)
         with (tempfile.TemporaryDirectory() as tmp,patch.object(launcher.sys,"version_info",version),
               patch.object(launcher.os,"execv",side_effect=SystemExit) as launch,
-              patch.object(launcher.subprocess,"run") as run,patch("builtins.print")):
+              patch.object(launcher.subprocess,"run") as run,patch("builtins.print"),
+              patch.object(launcher,"_compatible_environment",side_effect=lambda env,*a: (env/".picker-requirements").is_file())):
             def install(cmd,check):
                 if "venv" in cmd:
                     executable = Path(cmd[-1])/"bin"/"python"
@@ -211,6 +215,34 @@ class SetupTests(unittest.TestCase):
                 self.assertIn("cryosparc-tools~="+minor+".0",cmd)
                 self.assertIn("ultralytics==8.3.228",cmd)
                 self.assertTrue(Path(cmd[0]).is_relative_to(tmp))
+
+    def test_compatible_environment_rejects_a_dangling_interpreter(self):
+        import platform, sysconfig, venv
+        with tempfile.TemporaryDirectory() as tmp:
+            env=Path(tmp)/'env'
+            env.mkdir(mode=0o700)
+            venv.EnvBuilder(symlinks=True,with_pip=False).create(env)
+            (env/".picker-requirements").write_text("test")
+            tag=f"{sysconfig.get_platform()} {platform.machine()} {sys.implementation.cache_tag}"
+            self.assertTrue(launcher._compatible_environment(env,"test",tag))
+            self.assertFalse(launcher._compatible_environment(env,"test","other-arch"))
+            python=env/"bin/python"
+            python.unlink()
+            python.symlink_to(env/"removed")
+            self.assertFalse(launcher._compatible_environment(env,"test",tag))
+
+    def test_unsupported_mac_fails_before_install(self):
+        with patch.object(sys,'platform','darwin'),patch('platform.machine',return_value='x86_64'), patch('subprocess.run') as run:
+            with self.assertRaisesRegex(ValueError,'Rosetta'):
+                launcher.setup_environment(self.home,'5.1')
+            run.assert_not_called()
+
+    def test_unusable_checkpoints_are_not_ready(self):
+        with patch.dict(os.environ, LIVE_PICKER_YOLO_WEIGHTS=str(self.home/'missing.pt'),
+                        LIVE_PICKER_FILAMENT_WEIGHTS=str(self.home/'empty.npz')):
+            (self.home/'empty.npz').touch()
+            with self.assertRaisesRegex(ValueError,'Single particles.*Filaments'):
+                launcher.check_models('cpu')
 
     def test_version_and_retry(self):
         self.assertEqual(launcher.cs_version("v5.1.3"),"5.1")

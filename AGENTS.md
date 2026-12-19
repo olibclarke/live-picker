@@ -5,7 +5,7 @@ Use the [README](README.md) for personal use and [SERVER.md](SERVER.md) for a sh
 ## Before installation
 
 - Confirm the intended host, personal or shared use, and CryoSPARC or RELION. Check the operating system, Python version, available disk space, free port and existing services. Preserve running jobs, user data, environments and the previous launcher.
-- Use Linux or macOS with Python 3.11 or 3.12 and `venv`. If necessary, put a suitable interpreter first on PATH. Run as an unprivileged user. For a shared service use a dedicated account. Never install into CryoSPARC's own Python environment.
+- Use Linux or native Apple silicon macOS with Python 3.11 or 3.12 and `venv`. If necessary, put a suitable interpreter first on PATH. Run as an unprivileged user. For a shared service use a dedicated account. Never install into CryoSPARC's own Python environment.
 - For a fresh-install test, use an empty private home directory. The launcher stores environments, verified weights and data under `~/.local/share/live-picker`. Changing only `--root` still reuses the environment and weights. Keep the same home on restart.
 - For GPU use, inspect configured devices and current workloads. Match CryoSPARC GPU resource slots to physical cards by PCI address before setting `CUDA_VISIBLE_DEVICES` with approved GPU UUIDs. CUDA, CryoSPARC and `nvidia-smi` indices can differ. Exclude display cards. Leave other workloads alone.
 

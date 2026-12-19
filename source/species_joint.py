@@ -34,6 +34,10 @@ def _geometry(diameters):
     return d, scale
 
 
+def grid_shape(shape,scale):
+    return tuple(max(2,round(k*scale)) for k in shape)
+
+
 def _class_heads(model, names, seed):
     nc = len(names)
     head = model.model[-1]
@@ -92,7 +96,7 @@ def _crops(images, labels, masks, negatives, diameters, scale, device, seed, *,
         raise ValueError('Provide labels, masks and rejections for the same fields')
     train, marks, kinds, junk, paint = {}, {}, {}, {}, {}
     for i, (image, pos, neg, mask) in enumerate(zip(images, labels, negatives, masks)):
-        shape = tuple(max(2, round(k * scale)) for k in image.shape)
+        shape = grid_shape(image.shape,scale)
         train[i] = y._resized(image, shape)
         pos, neg = _points(pos, image.shape, nc), _points(neg, image.shape, nc)
         coords = np.concatenate((pos, neg))[:, :2]
@@ -287,6 +291,8 @@ def fit(images, labels, masks, *, diameters=DIAMETERS, names=NAMES, negatives=No
             or len(set(names)) != nc):
         raise ValueError('Provide one distinct class name per diameter')
     device = torch.device(device)
+    if len(images):
+        y.check_grid([grid_shape(image.shape,scale) for image in images],device,training=True)
     crops, kinds = _crops(images, labels, masks, negatives, d, scale, device, seed,
                           brushes=brushes, stats=stats)
     has_rejections = bool(len(crops.neg))
@@ -425,7 +431,7 @@ def predict(net, image, diameters=DIAMETERS, min_score=PREVIEW_FLOOR, *,
     columns = [0, 1, *(4 + k for k in selected)]
     if not 0 <= min_score <= 1:
         raise ValueError('Expected a score threshold in [0, 1]')
-    h, w = shape = tuple(max(2, round(k * scale)) for k in image.shape)
+    h, w = shape = grid_shape(image.shape,scale)
     source = y._resized(image, shape)
     device = next(net.parameters()).device
     channels = y._channels([source], device)[0]

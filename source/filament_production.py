@@ -127,7 +127,7 @@ def snapshot(session, folder, *, version, model_id):
     if join['enabled']:
         # Jobs may reorder exposures or supply another image for the same UID.
         # Freeze the negative paths separately from the public run metadata.
-        blocked = {row['uid']:[row['sha256'],paths]
+        blocked = {} if join.get('ignore_rejections') else {row['uid']:[row['sha256'],paths]
                    for row,labels in zip(session.config['fields'],cur['labels'],strict=True)
                    if (paths:=rejected_paths(labels))}
         arrays['blocked'] = json.dumps(blocked,allow_nan=False)

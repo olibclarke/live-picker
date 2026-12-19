@@ -42,10 +42,13 @@ def project_dir(root, project):
 
 
 @contextmanager
-def _file(root, project, path):
+def _file(root, project, path, *, image=None):
     # Resolve aliases inside the project, then pin the target relative to
     # the configured root. A swapped path must never redirect a later read.
-    resolved = _inside(project, path).relative_to(root)
+    target = _inside(project, path)
+    if image is not None and _plane_uid(target.relative_to(project),image['idx'])!=image['uid']:
+        raise ValueError(f"RELION image alias changed for {path.name}. Preview the images again.")
+    resolved = target.relative_to(root)
     with ExitStack() as stack:
         def acquire(name, flags, parent=None):
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | flags, dir_fd=parent)
@@ -207,9 +210,46 @@ def _pixel(row):
     return None if pixel is None else cs.positive(float(pixel), 'RELION micrograph pixel size')
 
 
+def _plane_uid(path, index):
+    identity = f"{index}@{path.as_posix()}".encode()
+    return str(int.from_bytes(hashlib.sha256(identity).digest()[:8], 'big'))
+
+
+def _plane(directory, path, index, image_dirs):
+    """Keep UIDs project-relative. Also identify hard links within this table."""
+    relative = path.relative_to(directory) if path.is_absolute() else path
+    parent = relative.parent
+    if parent not in image_dirs:
+        image_dirs[parent] = _inside(directory, parent).relative_to(directory)
+    canonical = image_dirs[parent]
+    target = directory / canonical / relative.name
+    try:
+        info = target.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            target = _inside(directory, target)
+            info = target.lstat()
+    except OSError:
+        raise ValueError(f"Cannot open RELION path {path.name}.") from None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("Expected a regular RELION micrograph.")
+    key = _plane_uid(target.relative_to(directory),index)
+    return key, canonical, (info.st_dev,info.st_ino,index)
+
+
+def verify_images(directory, items):
+    """The STAR can stay byte-identical when an image alias is reassigned."""
+    image_dirs, planes = {}, set()
+    for row in items:
+        path,index = _image_path(row['file'],directory)
+        key,_,plane = _plane(directory,path,index,image_dirs)
+        if index!=row['idx'] or key!=row['uid'] or plane in planes:
+            raise ValueError(f"RELION image alias changed for {path.name}. Check the original job.")
+        planes.add(plane)
+
+
 def _source(root, directory, job):
     optics, items, seen = {}, [], set()
-    image_dirs = {}
+    image_dirs, planes = {}, set()
     digest = hashlib.sha256()
     for block, row in _metadata(root, directory, job, digest):
         group = row.get('rlnOpticsGroup')
@@ -226,16 +266,12 @@ def _source(root, directory, job):
         # RELION aliases such as MotionCorr/Aligned -> job002 can occur in
         # the same STAR as the numbered path. Resolve each directory once
         # per table, preserving the original name for coordinate export.
-        relative = path.relative_to(directory) if path.is_absolute() else path
-        parent = relative.parent
-        if parent not in image_dirs:
-            image_dirs[parent] = _inside(directory, parent).relative_to(directory)
-        canonical = image_dirs[parent]
-        identity = f"{index}@{(canonical / relative.name).as_posix()}".encode()
-        key = str(int.from_bytes(hashlib.sha256(identity).digest()[:8], 'big'))
-        if key in seen:
+        parent = path.parent.relative_to(directory) if path.is_absolute() else path.parent
+        key, canonical, plane = _plane(directory,path,index,image_dirs)
+        if key in seen or plane in planes:
             raise ValueError(f"Duplicate micrograph {filename} in the RELION job.")
         seen.add(key)
+        planes.add(plane)
         item = dict(uid=key, file=filename, name=path.stem, idx=index, source_index=len(items),
                     native_psize_A=pixel, raw=None, denoised=None, mask=None, refs=[])
         if canonical != parent:
@@ -261,7 +297,7 @@ def _image(root, directory, item, factor=None):
         if _inside(directory, path.parent) != parent:
             raise ValueError(f"RELION directory alias changed for {path.name}. Preview the images again.")
         path = parent / path.name
-    with _file(root, directory, path) as fd:
+    with _file(root, directory, path, image=item) as fd:
         fd_dir = '/proc/self/fd' if Path('/proc/self/fd').is_dir() else '/dev/fd'
         with mrcfile.mmap(f'{fd_dir}/{fd}', mode='r') as mrc:
             if tuple(int(getattr(mrc.header, k)) for k in ('mapc', 'mapr', 'maps')) != (1, 2, 3):

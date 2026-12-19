@@ -22,11 +22,16 @@ def settings(value=None):
     result = dict(enabled=False, max_gap=10., stiffness=1.)
     if value is None:
         return result
-    if not isinstance(value, dict) or value.keys()-result.keys():
+    if not isinstance(value, dict) or value.keys()-result.keys()-{'ignore_rejections'}:
         raise ValueError('Invalid join settings')
     result.update(value)
     if type(result['enabled']) is not bool:
         raise ValueError('Join fragments must be on or off')
+    if type(result.get('ignore_rejections',False)) is not bool:
+        raise ValueError('Choose whether rejected paths should block joins')
+    # Preserve compatibility with earlier journals in the default mode.
+    if not result.get('ignore_rejections'):
+        result.pop('ignore_rejections',None)
     for name,lo,hi in [('max_gap',.5,16.),('stiffness',.25,4.)]:
         v = result[name]
         if type(v) not in (int, float) or not lo<=v<=hi:

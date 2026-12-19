@@ -11,7 +11,7 @@ python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt 'PyNaCl>=1.6,<2'
 PYTHONPATH=source OMP_NUM_THREADS=2 python -m unittest discover -s tests
-python source/portable_picker.py --offline --check
+python source/portable_picker.py --offline --check-imports
 python source/build_release.py
 ```
 
@@ -21,7 +21,7 @@ Edit the files under `source/`. The portable launcher uses the same code and HTM
 
 ## Managed installations
 
-In the environment above, install `ultralytics==8.3.228` and, for CryoSPARC 5.1, `cryosparc-tools~=5.1.0`. Choose compatible PyTorch and torchvision builds for your GPU. Lab HTTP also requires `PyNaCl>=1.6,<2`. Run `python source/portable_picker.py --prepare-yolo` to verify both models and `python source/portable_picker.py --check` to check imports. Add `--offline` to the check if you only use RELION.
+In the environment above, install `ultralytics==8.3.228` and, for CryoSPARC 5.1, `cryosparc-tools~=5.1.0`. Choose compatible PyTorch and torchvision builds for your GPU. Lab HTTP also requires `PyNaCl>=1.6,<2`. Run `python source/portable_picker.py --prepare-yolo` to verify both models and `python source/portable_picker.py --check` to test both models on a small image. Use `--device cuda` to verify a GPU, or `--check-imports` for dependencies alone. Add `--offline` to the check if you only use RELION.
 
 For a workstation without GitHub access, copy the verified `yolo11n.pt` and `yolo11n-seg-backbone.npz` from a prepared installation’s `~/.local/share/live-picker/weights/` to the same location. Repeat `--prepare-yolo` to verify them. Keep weights out of source control.
 

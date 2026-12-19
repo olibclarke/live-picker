@@ -243,6 +243,41 @@ class RelionBridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'alias changed'):
             read(1)
 
+    def test_per_file_aliases_bind_the_plane_and_keep_the_original_name(self):
+        original,_ = open_source(**self.source,bin=1)
+        alias = self.project/'linked.mrc'
+        alias.symlink_to(self.files[1])
+        self.table([alias.name,self.files[0]])
+        m,read = open_source(**self.source,bin=1)
+        self.assertEqual(m['images'][0]['file'],alias.name)
+        self.assertEqual(m['images'][0]['uid'],original['images'][1]['uid'])
+        np.testing.assert_array_equal(read(0), self.arrays[1])
+        alias.unlink()
+        alias.symlink_to(self.files[2])
+        with self.assertRaisesRegex(ValueError,'alias changed'):
+            read(0)
+        with self.assertRaisesRegex(ValueError,'alias changed'):
+            relion_bridge.verify_images(self.project,m['images'])
+        for link in (alias,self.project/'hardlink.mrc'):
+            if link!=alias:
+                link.hardlink_to(self.project/self.files[2])
+            self.table([link.name,self.files[2]])
+            with self.assertRaisesRegex(ValueError,'Duplicate micrograph'):
+                open_source(**self.source,bin=1)
+
+    def test_stack_plane_identity_persists_after_project_move(self):
+        with mrcfile.new(self.project/'raw.mrcs',data=self.arrays) as f:
+            f.set_image_stack()
+            f.voxel_size = 1
+        (self.project/'alias.mrcs').symlink_to('raw.mrcs')
+        self.table(['1@alias.mrcs','000002@raw.mrcs'])
+        m,_ = open_source(**self.source,bin=1)
+        moved = self.project.rename(self.root/'moved')
+        relion_bridge.verify_images(moved,m['images'])
+        current,read = open_source(**dict(self.source,project=moved.name),bin=1)
+        self.assertEqual(m['images'], current['images'])
+        np.testing.assert_array_equal(read(1),self.arrays[1])
+
     def test_sampling_checks_all_star_rows_even_for_a_small_sample(self):
         # A job with mixed sampling must fail before fitting to a subset.
         write_star(self.star, [

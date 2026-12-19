@@ -71,16 +71,22 @@ def freeze_training(stage, cfg, record, labels):
         return
     original = labels['manifest']
     manifest = {k:original[k] for k in ('version','project','job','group','bin')}
+    denoised = original.get('sources',{}).get('denoised') if cfg.get('denoised') else None
+    if denoised:
+        manifest['sources'] = {'denoised':denoised}
+    if original.get('source_revisions'):
+        endpoints = {original['job']+':'+original['group'],denoised}
+        manifest['source_revisions'] = {k:v for k,v in original['source_revisions'].items() if k in endpoints}
     if 'events' in labels:
         used = {event['uid'] for event in labels['events']}
         count = sum(len(event['xy']) for event in labels['events'])
-        if original.get('sources',{}).get('denoised'):
-            manifest['sources'] = {'denoised':original['sources']['denoised']}
     else:
         used = {original['images'][i]['uid'] for i in labels['rows']}
         count = len(labels['rows'])
     keys = ('uid','file','idx','native_shape','native_psize_A','shape','psize_A')
-    manifest['images'] = [{k:item[k] for k in keys} for item in original['images'] if item['uid'] in used]
+    if denoised:
+        keys += ('denoised_input',)
+    manifest['images'] = [{k:item[k] for k in keys if k in item} for item in original['images'] if item['uid'] in used]
     cs.validate_manifest(manifest,cfg['project'])
     if 'rows' in labels:
         index = {item['uid']:i for i,item in enumerate(manifest['images'])}
@@ -178,7 +184,9 @@ def descriptor(folder, manifest, diameter, training, seed, fields, encoder='cnn'
 def open_sample(folder,device,steps,weights,*,progress=None):
     config = read_json(folder/'sample.json')
     if config.get('mode')!='filament':
-        return Sample(folder,device,steps,encoder_weights=weights,progress=progress)
+        sample = Sample(folder,device,steps,encoder_weights=weights,progress=progress)
+        sample.device = device
+        return sample
     import filament_production
     data = folder/'data'
     m = read_json(data/'manifest.json')
@@ -187,7 +195,7 @@ def open_sample(folder,device,steps,weights,*,progress=None):
     digest = sha256((folder/'sample.json').read_bytes()+(data/'manifest.json').read_bytes())
     # A filament session owns its own fit, history and image cache. It never
     # initializes the single-particle encoder or its review journal.
-    s = SimpleNamespace(real=folder,data=data,config=config,manifest=m,rows=rows,n=len(rows),
+    s = SimpleNamespace(real=folder,data=data,config=config,manifest=m,rows=rows,n=len(rows),device=device,
          identity=['filament-sample-v1',digest.hexdigest()],encoder='filament',
          diameter=config['diameter_A'],psize=rows[0]['psize_A'],review_available=False)
     s.session = filament_production.setup(s,folder/'filaments',input_kind=config['input'],
@@ -238,6 +246,13 @@ class Hub:
         if self.filaments is not None:
             return self.filaments.busy
         return self.sample and self.sample.learning.busy
+
+    def interactive_device(self, manifest=None):
+        # Resolve for the incoming sample, even when switching bridges. This
+        # must happen before Sample allocates scores or a saved fit is opened.
+        cs_sample = self.connected and (manifest or {}).get('bridge')!='relion'
+        cards = production_devices.select(self.device, cs_sample, self.info)
+        return cards[0].device if cards else 'cpu'
 
     def defocus(self,name):
         """Optional display lookup for legacy samples. Never hold up annotation or scoring."""
@@ -358,6 +373,15 @@ class Hub:
             data['gallery'] = self.gallery.register(params,data,rows,read,previous,replace)
         if folder is None and 'root' not in params:
             data['job_url'] = self.url(data['project'],data['workspace'],data['job'])
+        if folder is None and data.get('mode')=='particle' and data.get('native_shape'):
+            import teach_yolo as y
+            shape = [n//data['bin'] for n in data['native_shape']]
+            grid,_ = y.geometry(shape,params['diameter']/(data['native_psize_A']*data['bin']))
+            gib = y.grid_bytes([grid]*data['training'],training=True)/2**30
+            if gib >= 4:
+                data.setdefault('warnings',[]).append(
+                    f'YOLO may need about {gib:.1f} GiB if you label all training images. '
+                    'Check the particle diameter and consider labelling fewer fields.')
         if resolved and self.gallery.outputs(data if folder is None else data['review'])!=resolved[1]:
             raise ValueError('The source changed. Preview the images again.')
         return data
@@ -387,13 +411,21 @@ class Hub:
                 manifest['root_id']=sha256(str(self.relion_root).encode()).hexdigest()
                 manifest['project_id']=sha256(str(resolved_project).encode()).hexdigest()
                 write_json(data/'manifest.json',manifest)
-            s = open_sample(stage,self.device,self.steps,self.encoder_weights,
+            device = self.interactive_device(manifest)
+            if manifest.get('review',{}).get('mode')!='filament':
+                # One labelled field must fit. The training count is an upper
+                # limit, so recheck the actual labelled set on each new fit.
+                import teach_yolo as y
+                first = manifest['images'][0]
+                grid,_ = y.geometry(first['shape'],options['diameter_A']/first['psize_A'])
+                y.check_grid([grid],device,training=True)
+            s = open_sample(stage,device,self.steps,self.encoder_weights,
                             progress=partial(self.load_progress,'previews'))
             if pretrained:
                 pretrained.attach(s)
             stage.rename(dest)
             if s.encoder=='filament':
-                s = open_sample(dest,self.device,self.steps,self.encoder_weights)
+                s = open_sample(dest,device,self.steps,self.encoder_weights)
             else:
                 s.real,s.data,s.directory,s.path = dest,dest/'data',dest/'models',dest/'session.json'
         self.activate(s)
@@ -418,14 +450,16 @@ class Hub:
         with self.lock:
             if is_relion(s):
                 s.relion_warning=self.relion_warning(s)
-            self.sample,self.runs = s,runs
             s.pretraining = (read_json(s.real/'pretrain.json') if (s.real/'pretrain.json').is_file() else None)
             write_json(self.root/'.active',s.real.name)
+            self.sample,self.runs = s,runs
+            self.device = s.device
 
     def open(self,name):
         folder = self.root/name_of(name)
         self.check_encoder(read_json(folder/'sample.json').get('encoder','cnn'))
-        self.activate(open_sample(folder,self.device,self.steps,self.encoder_weights,
+        device = self.interactive_device(read_json(folder/'data'/'manifest.json'))
+        self.activate(open_sample(folder,device,self.steps,self.encoder_weights,
                                   progress=partial(self.load_progress,'previews')))
         return 'Opened '+name
 
@@ -483,6 +517,7 @@ class Hub:
                                 relion_warning=s.relion_warning)
             sources=self.connected or self.relion_root is not None
             return dict(connected=self.connected,probe=sources,filament_mode=sources,
+                        cuda=torch.device(self.device).type=='cuda',
                         relion=self.relion_root.name if self.relion_root else None,
                         can_pretrain=self.connected,
                         pretraining=self.pretraining.status() if self.pretraining else None,loading=self.loading,
@@ -626,7 +661,7 @@ class Hub:
             stage.rename(folder)
         self.runs[folder.name] = record
 
-    def batch(self,s,folder):
+    def batch(self,s,folder,requested=None):
         record = self.runs[folder.name]
         try:
             cfg = read_json(folder/'config.json')
@@ -678,6 +713,8 @@ class Hub:
             if mp.exists():
                 if read_json(mp)!=manifest:
                     raise ValueError('Production source changed. Start another run.')
+            elif (folder/'picks.commit.json').exists() or (folder/'picks.jsonl').exists():
+                raise ValueError('The original source manifest is missing. Start a new run.')
             else:
                 write_json(mp,manifest)
             axes = scorer = net = predict = replicas = None
@@ -696,14 +733,21 @@ class Hub:
                             min_score_gap=cfg.get('min_score_gap'),score_gap_power=gap_power)
                 # Re-query the local worker on every launch/resume, including
                 # automatic single GPU. Never trust a cached or browser list.
-                cards = production_devices.select(self.device,self.connected,self.info,record.get('gpu_ids'))
-                self.update(folder,gpu_labels=[c.label for c in cards])
+                saved = record.get('gpu_keys') if requested is None else None
+                if (requested is None and saved is None and
+                        (record.get('gpu_ids') or record.get('gpu_labels') or
+                         (record['done'] and torch.device(self.device).type=='cuda'))):
+                    raise ValueError('This run predates GPU identity checks. Choose devices again in Resume.')
+                cards = production_devices.select(self.device,self.connected and not is_relion(s),
+                                                  self.info,requested or None,saved=saved)
+                self.update(folder,gpu_ids=[c.id for c in cards] or None,
+                            gpu_keys=[c.key for c in cards],gpu_labels=[c.label for c in cards])
                 if cards:
                     replicas = []
                     for card in cards:
                         if self.paused.is_set():
                             raise Paused('Paused before loading the model')
-                        with torch.cuda.device(card.device), gpu_scheduler.slot(
+                        with gpu_scheduler.slot(
                                 'production', cancel=self.paused, device=card.device) as granted:
                             if not granted:
                                 raise Paused('Paused before loading the model')
@@ -716,7 +760,7 @@ class Hub:
                             raise Paused('Paused before loading the model')
                         predict = restore(self.device)
             else:
-                with gpu_scheduler.slot('production', cancel=self.paused) as granted:
+                with gpu_scheduler.slot('production', cancel=self.paused, device=self.device) as granted:
                     if not granted:
                         raise Paused('Paused before loading the model')
                     if encoder=='template':
@@ -733,6 +777,12 @@ class Hub:
                         from isolation import OverlapEnsemble
                         verify_profile(folder/'isolation',cfg['isolation'])
                         scorer=OverlapEnsemble(folder/'isolation',self.device)
+            batch_size,readers,prefetch = self.batch_size,1,True
+            if encoder=='yolo':
+                if cfg['connected'] or is_relion(s):
+                    readers = 2 if cfg['denoised'] else 4
+                batch_size,readers,prefetch = yolo_production.memory_plan(
+                    model,items,[c.device for c in cards],batch_size,readers)
             workspace = cfg['workspace']
             self.update(folder,total=len(items),status='running',**(axes or {}))
             if self.paused.is_set():
@@ -765,12 +815,8 @@ class Hub:
                                 rate=(done-initial)/elapsed if elapsed else 0)
                     if run:
                         run.progress(done,total,picks,elapsed)
-                readers = 1
-                if encoder=='yolo' and (cfg['connected'] or is_relion(s)):
-                    # Original images need a full native MRC read and binning.
-                    readers = 2 if cfg['denoised'] else 4
                 complete = batch_runner.run(folder,manifest,read,net,diameter=cfg['diameter'],
-                        threshold=cfg['threshold'],paused=self.paused,progress=progress,batch_size=self.batch_size,
+                        threshold=cfg['threshold'],paused=self.paused,progress=progress,batch_size=batch_size,prefetch=prefetch,
                         read_workers=readers,predict_planes=replicas,
                         overlap_scorer=scorer,predict_plane=predict,
                         spacing=model['spacing'] if encoder=='filament' else None,filament_axes=axes)
@@ -787,7 +833,10 @@ class Hub:
                     if cfg.get('create_relion'):
                         self.publish_relion(s,folder)
             self.update(folder,status='completed',published=record['cs_job'] if workspace else None,
-                        can_inspect=bool(workspace and getattr(run,'has_exposures',False)))
+                        can_inspect=bool(record['picks'] and workspace and getattr(run,'has_exposures',False)))
+            if not record['picks'] and not is_relion(s):
+                return (f"{folder.name} completed with no detections. "
+                        "Start a new run with a lower cutoff or less restrictive filters.")
             if record.get('relion_job'):
                 return f"Published {record['picks']:,} picks to {record['relion_job']['coordinates']}."
             if record.get('relion_error'):
@@ -810,8 +859,10 @@ class Hub:
             model=cfg['filament']
             origin = (f"Fine-tuned from {model['start_model']}. " if model.get('start_model') else "")
             join=model.get('join',{})
+            policy=("Joining ignores review rejections." if join.get('ignore_rejections') else
+                    "Rejected paths block joins on matching images, including test images.")
             joining=(f"Join fragments on, maximum gap {join['max_gap']:g} filament widths, "
-                     f"stiffness {join['stiffness']:g}. Rejected paths block joins on matching images. "
+                     f"stiffness {join['stiffness']:g}. {policy} "
                      if join.get('enabled') else "Join fragments off. ")
             return (f"Filament {model['method']}, revision {model['version']}, {model['trained_count']} training traces "
                     f"on exposure {model['training_uid']}. Input {kind}, width {model['diameter']:g} Å, "
@@ -1055,7 +1106,7 @@ class Hub:
             raise ValueError('Expected a JSON object')
         action = req['action']
         if action=='production_gpus':
-            return production_devices.choices(self.device,self.connected,self.info)
+            return production_devices.choices(self.device,self.connected and not is_relion(self.sample),self.info)
         if action=='projects':
             if not self.connected:
                 raise ValueError('CryoSPARC is not connected.')
@@ -1160,6 +1211,8 @@ class Hub:
                     r = self.runs[folder.name]
                     if r['status']!='completed' or r['published']:
                         raise ValueError('Select a complete unpublished run')
+                    if not r['picks']:
+                        raise ValueError('No detections to publish. Start a new run with less restrictive filters.')
                     if r.get('cs_job'):
                         raise ValueError(f"Check {r['cs_job']} in CryoSPARC. A publication job was already created.")
                 self.submit('Publishing picks',self.publish,s,folder,workspace,picks)
@@ -1187,7 +1240,7 @@ class Hub:
                         if minimum!=model['min_length_A']:
                             raise ValueError('Minimum length changed. Review the current filament selection.')
                         join = join_settings(req.get('join'))
-                        if join!=model['join']:
+                        if join!=join_settings(model['join']):
                             raise ValueError('Join settings changed. Review the current filament selection.')
                         filters = dict(min_length_A=minimum,join=join,**filament_axes(s,req))
                         if (encoder!='filament' or req.get('sample')!=s.real.name or model['pending']
@@ -1260,9 +1313,13 @@ class Hub:
                 self.paused.clear()
                 # GPU selection is an execution setting. The frozen model, source,
                 # checkpoint and score mapping stay unchanged across restarts.
-                selected = req.get('gpu_ids') if action=='launch' else req.get('gpu_ids',r.get('gpu_ids'))
-                self.update(folder,status='queued',error=None,gpu_ids=selected,gpu_labels=[])
-                self.submit('Picking · '+folder.name,self.batch,s,folder)
+                selected = req.get('gpu_ids')
+                if req.get('resume_cpu') is True:
+                    if action!='resume' or selected is not None or torch.device(self.device).type!='cpu':
+                        raise ValueError('CPU recovery requires resuming on a CPU picker.')
+                    selected = []
+                self.update(folder,status='queued',error=None)
+                self.submit('Picking · '+folder.name,self.batch,s,folder,selected)
             else:
                 raise ValueError('Unknown operation')
         return self.status()

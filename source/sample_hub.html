@@ -114,10 +114,10 @@ dd {font-size:16px}
 #run-gap-note {flex-basis:100%;font-size:12px}
 #run-gpus {padding-top:9px}
 #gpu-summary {font-size:13px;color:var(--muted)}
-#gpu-options {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(225px,100%),1fr));gap:6px;margin:8px 0}
-#gpu-options label {font-size:13px;flex-wrap:nowrap;cursor:pointer;border:1px solid var(--line);border-radius:7px;padding:7px 9px}
-#gpu-options label:has(:checked) {border-color:var(--active-line);background:var(--soft)}
-#gpu-options input {flex:none;cursor:pointer}
+:is(#gpu-options,#resume-devices) {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(225px,100%),1fr));gap:6px;margin:8px 0}
+:is(#gpu-options,#resume-devices) label {font-size:13px;flex-wrap:nowrap;cursor:pointer;border:1px solid var(--line);border-radius:7px;padding:7px 9px}
+:is(#gpu-options,#resume-devices) label:has(:checked) {border-color:var(--active-line);background:var(--soft)}
+:is(#gpu-options,#resume-devices) input {flex:none;cursor:pointer}
 #gpu-status {margin-top:6px}
 #use-preview-cutoff {justify-self:start;font-size:12px;padding:4px 9px;min-height:28px;color:var(--accent)}
 #filament-axes {display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:end;gap:8px}
@@ -659,6 +659,8 @@ form .actions {justify-content:flex-end}
   <div class="heading"><h2 id="commit-title"></h2></div>
   <div class="inset">
     <p id="commit-summary" class="confirm"></p>
+    <p id="resume-note" class="sub" role="status" hidden></p>
+    <div id="resume-devices" role="group" aria-label="Resume on" aria-describedby="resume-note" hidden></div>
     <p class="form-error" role="alert" hidden></p>
     <div class="actions" style="justify-content:flex-end;margin-top:16px">
       <button class="cancel" autofocus>Cancel</button><button id="confirm" class="primary"></button>
@@ -693,10 +695,11 @@ const traceAxes={
 };
 const minLength=f=>f.min_length_A ?? 0;
 const joinSummary=f=>f.join?.enabled ?
-  'Join fragments · Gap ≤ '+f.join.max_gap+' widths · Stiffness '+f.join.stiffness+'×' : 'Joining off';
+  'Join fragments · Gap ≤ '+f.join.max_gap+' widths · Stiffness '+f.join.stiffness+'×' +
+  (f.join.ignore_rejections ? ' · Model only' : ' · Rejections block matching joins') : 'Joining off';
 function sameJoins(a,b) {
   if (!a?.enabled || !b?.enabled) return !a?.enabled && !b?.enabled;
-  return a.max_gap===b.max_gap && a.stiffness===b.stiffness;
+  return a.max_gap===b.max_gap && a.stiffness===b.stiffness && !!a.ignore_rejections===!!b.ignore_rejections;
 }
 const filamentScores=r=>'NCC = '+(traceAxes[r.filament_ncc ?? 'confidence']?.label ?? 'unknown')+
   ' · Local Power = '+(traceAxes[r.filament_power]?.label ?? 'local image power (relative variance)');
@@ -780,9 +783,9 @@ function runCard(r,locked) {
     el.querySelector('.control').onclick = () => manage(currentRun(r.name));
     el.querySelector('.publish').onclick = () => publish(currentRun(r.name));
     el.querySelector('.inspect').onclick = () => inspect(currentRun(r.name));
-    el.querySelector('.download').href = '/api/download?name='+encodeURIComponent(r.name);
   }
   const q = sel => el.querySelector(sel), complete = r.status==='completed';
+  q('.download').href='/api/download?'+new URLSearchParams({name:r.name,sample:state.sample.name});
   set(q('h3'),r.name);
   const status = r.status==='verifying' ? 'Verifying output' : r.status[0].toUpperCase()+r.status.slice(1);
   flag(q('.badge'),status,complete || running(r) ? 'active' : r.status);
@@ -831,7 +834,8 @@ function runCard(r,locked) {
   q('.download').hidden = !complete;
   const relion=r.bridge==='relion';
   set(q('.publish'),relion ? 'Create RELION job…' : 'Publish…');
-  q('.publish').hidden = !complete || (relion ?
+  const empty = complete && !relion && r.picks===0;
+  q('.publish').hidden = !complete || empty || (relion ?
     !r.relion_output || !!native || !state.sample.source_available || !!state.sample.relion_warning : linked(r) || Boolean(r.published));
   q('.publish').disabled = locked || (!relion && !state.connected);
   link(q('.job-link'),r.job_url,(running(r) || r.status==='verifying' ? 'Monitor ' : 'Open ')+(r.cs_job || r.published || 'job'));
@@ -843,7 +847,8 @@ function runCard(r,locked) {
   q('.inspect').disabled = locked || !state.connected;
   show(q('.published'),native ? 'RELION · '+native.coordinates : r.published && 'Published · '+r.published+
     (r.training_picks?' · training_picks ('+count(r.training_picks)+')':''));
-  show(q('.inspect-warning'),r.relion_advice || r.inspect_warning);
+  show(q('.inspect-warning'),empty ? 'No detections passed the filters. Start a new run with a lower cutoff or less restrictive filters.' :
+    r.relion_advice || r.inspect_warning);
   show(q('.failure'),r.error || (r.relion_error && 'RELION job unconfirmed. '+r.relion_error));
   return el;
 }
@@ -946,7 +951,9 @@ function render() {
   $('check-run-source').disabled=locked || !(connected || rel) || !!runProbe;
   if (runProbe || gpuProbe) $('launch').disabled=true;
   for (const el of document.querySelectorAll('.cancel')) el.disabled = sending;
-  $('confirm').disabled = (!connected && staged?.action!=='publish_relion') || stale || sending || (Boolean(busy) && staged?.action!=='pause');
+  $('confirm').disabled = (!connected && !['publish_relion','resume'].includes(staged?.action)) ||
+    (!$('resume-devices').hidden && !$('resume-devices').querySelector(':checked')) ||
+    stale || sending || (Boolean(busy) && staged?.action!=='pause');
   $('active').hidden = $('production').hidden = !s;
   put('local-note',rel ? (s.source_available?(s.relion_warning || 'Production runs can create an External job in this RELION project.'):'Reopen with the original RELION projects folder to run this sample.') : s ? 'Labels save locally. Publishing creates a new CryoSPARC external job.' :
     samples.length ? 'Open a saved sample to continue.' : 'No active sample.');
@@ -970,6 +977,7 @@ function render() {
       f?.busy?'Fitting the detector to field 1.':legacy?'Open Trace & train and fit YOLO on your saved field 1 labels to start a new run.':
       f?.pending?'Fit the updated field 1 labels to start a run.':
       'Trace a filament on the first image, then fit YOLO.');
+    $('filament-review').href='/filaments?'+new URLSearchParams({sample:s.name});
     $('filament-review').classList.toggle('primary',!ready);
     $('new-filament-run').disabled=locked||!ready||(rel&&!s.source_available);
     $('new-filament-run').classList.toggle('primary',ready);
@@ -1093,6 +1101,8 @@ async function sync(payload=null,root=null) {
         openAfterPretrain=payload.pretrain ? payload.name : null;
         const sourceMode=$('bridge').value;
         $('setup').reset();
+        for (const input of $('setup').querySelectorAll('input,select')) input.setCustomValidity('');
+        delete $('references').dataset.project;
         $('bridge').value=sourceMode;
         choicesLoaded=false;
         clearOutputs($('setup'));
@@ -1637,6 +1647,10 @@ function clearProbe(){
     galleryControls(locked);
   }
 }
+$('setup').addEventListener('invalid',event=>{
+  const section=event.target.closest('details');
+  if(section)section.open=true;
+},true);
 function sourceInput(job=$('job')){
   // Parse the project and job identifiers only. Never fetch a pasted URL.
   const project=$('project'), reference=job===$('references');
@@ -1665,6 +1679,10 @@ function sourceInput(job=$('job')){
     }
   }
   const refs=$('references');
+  if (!refs.value.trim()) {
+    delete refs.dataset.project;
+    refs.setCustomValidity('');
+  }
   if (refs.dataset.project) {
     const warning=refs.dataset.project===project.value.toUpperCase() ? '' :
       'These picks are from '+refs.dataset.project+'. Choose reference picks from the same project as the micrographs.';
@@ -1829,6 +1847,8 @@ $('setup').onsubmit = e => {
 
 function confirmJob(payload,title,details,action) {
   staged = payload;
+  $('resume-devices').hidden=$('resume-note').hidden=true;
+  $('resume-devices').replaceChildren();
   put('commit-title',title);
   put('commit-summary',details);
   put('confirm',action);
@@ -1838,8 +1858,15 @@ function confirmJob(payload,title,details,action) {
 }
 $('confirm').onclick = () => {
   if (!validSnapshot(staged.encoder)) return errorAt($('commit-dialog'),'The sample or model changed. Close this window and review the latest model.');
-  if (!state.connected && staged.action!=='publish_relion') return;
-  sync({...staged,confirm:true},$('commit-dialog'));
+  if (!state.connected && !['publish_relion','resume'].includes(staged.action)) return;
+  const payload={...staged,confirm:true};
+  if (staged.action==='resume' && !$('resume-devices').hidden) {
+    const selected=[...$('resume-devices').querySelectorAll(':checked')];
+    if (!selected.length) return;
+    if (selected[0].value==='cpu') payload.resume_cpu=true;
+    else payload.gpu_ids=selected.map(input=>Number(input.value));
+  }
+  sync(payload,$('commit-dialog'));
 };
 
 function inspect(r) {
@@ -1853,18 +1880,56 @@ function inspect(r) {
     (r.encoder==='filament'?'\n'+filamentScores(r):r.score_gap_power?'\n'+powerGapMapping:''),'Create Inspect Particle Picks job');
 }
 
+function gpuOption(options,gpu,checked=false) {
+  const label=document.createElement('label'),input=document.createElement('input');
+  input.type='checkbox';
+  input.value=gpu.id;
+  input.checked=checked;
+  label.className='check';
+  label.append(input,gpu.label);
+  options.append(label);
+}
+async function resumeDevices(r,payload) {
+  const options=$('resume-devices'),note=$('resume-note');
+  options.hidden=false;
+  options.onchange=render;
+  show(note,'Checking available devices…');
+  render();
+  try {
+    const {gpus}=await choices('production_gpus');
+    if (staged!==payload || !$('commit-dialog').open) return;
+    if (!validSnapshot()) throw new Error('Sample changed. Reopen Resume.');
+    if (!gpus.length && !state.cuda) {
+      show(note,'This picker uses the CPU. Existing picks will be kept. Remaining predictions may differ slightly.');
+      gpuOption(options,{id:'cpu',label:'Resume on CPU'});
+    } else {
+      const saved=r.gpu_keys||[];
+      const matched=saved.length && saved.every(key=>gpus.some(g=>g.key===key));
+      show(note,matched?'Previously selected GPUs are checked. You can change them before resuming.':
+        'The saved devices could not be matched. Choose GPUs for the remaining micrographs.');
+      for (const gpu of gpus) gpuOption(options,gpu,matched && saved.includes(gpu.key));
+    }
+    render();
+  } catch(e) {
+    if (staged===payload) show(note,e.message+' Close and reopen Resume to retry.');
+  }
+}
 function manage(r) {
   if (!r) return;
   const pause = running(r);
   const payload = {action:pause ? 'pause' : 'resume',name:r.name};
   payload.sample = state.sample.name;
-  if (!linked(r)) return sync(payload);
+  const choose=!pause && ['yolo','filament'].includes(r.encoder) &&
+    (state.cuda || r.gpu_keys?.length || r.gpu_ids?.length || r.gpu_labels?.length);
+  if (!linked(r) && !choose) return sync(payload);
   snapshot = state.sample;
   const dest = [snapshot.project,r.workspace,r.cs_job].filter(Boolean).join(' / ');
   if (pause) {
     confirmJob(payload,'Pause '+r.name+'?',dest+'\nPausing ends the current external job as incomplete. '
       +'Saved progress stays local. Resuming will create a new CryoSPARC job.',
       'Pause and end external job');
+  } else if (!linked(r)) {
+    confirmJob(payload,'Resume '+r.name+'?',snapshot.name+' · Continue from saved progress.','Resume');
   } else {
     confirmJob(payload,'Resume '+r.name+'?',snapshot.project+' / '+r.workspace+
       '\nThis creates a new CryoSPARC external job and continues from the saved progress, including the '+(r.encoder==='filament'?'segments':'picks')+' already collected.'+
@@ -1872,6 +1937,7 @@ function manage(r) {
       (r.score_gap_power?'\n'+powerGapMapping:''),
       'Create job and resume');
   }
+  if (choose) resumeDevices(r,payload);
 }
 
 const usePowerGap=()=>!$('run-power').disabled&&$('run-power').value==='score_gap';
@@ -1933,7 +1999,7 @@ function openTeachLink() {
   const species=incoming.get('species'),previews=incoming.get('preview_cutoffs')?.split(',').map(Number);
   const gapText=incoming.get('min_score_gap'),gap=gapText===null?null:Number(gapText);
   const join={enabled:incoming.has('max_gap') || incoming.has('stiffness'),
-              max_gap:Number(incoming.get('max_gap')),stiffness:Number(incoming.get('stiffness'))};
+              ignore_rejections:incoming.get('ignore_rejections')==='1',max_gap:Number(incoming.get('max_gap')),stiffness:Number(incoming.get('stiffness'))};
   if (mode!=='yolo' && mode!=='filament') {
     errorAt(null,'This saved link is for a retired model. Open Train & preview to check YOLO predictions before starting a new run.');
     return;
@@ -1999,14 +2065,7 @@ $('run-gpus').ontoggle=async()=>{
       throw new Error('GPU selection is unavailable.');
     show($('gpu-status'),message || (!gpus.length && 'No GPUs available for selection.'));
     if (!gpus.length) return;
-    for (const gpu of gpus) {
-      const label=document.createElement('label'),input=document.createElement('input');
-      input.type='checkbox';
-      input.value=gpu.id;
-      label.className='check';
-      label.append(input,gpu.label);
-      options.append(label);
-    }
+    for (const gpu of gpus) gpuOption(options,gpu);
     options.hidden=false;
     show($('gpu-note'),(gpus.length>1 ? 'Select multiple GPUs to process micrographs in parallel. ' : '')+
       'Other jobs may share the same GPU. Leave unchecked for automatic selection.');

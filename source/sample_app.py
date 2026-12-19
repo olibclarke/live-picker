@@ -13,6 +13,7 @@ import shutil
 import signal
 import tempfile
 import sys
+from zipfile import BadZipFile
 from socketserver import ThreadingUnixStreamServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -73,14 +74,26 @@ class SampleHandler(Handler):
             if filaments is not None:
                 if path=='/filaments':
                     return self.send((ROOT/'filament_review.html').read_bytes(),'text/html; charset=utf-8')
-                if path=='/api/filaments':
-                    return self.send(server.pool.submit(filaments.state).result())
-                if path=='/api/filaments/ridge':
-                    args = parse_qs(parsed.query,strict_parsing=True,max_num_fields=2)
-                    req = {k:int(args[k][0]) for k in ('field','version')}
-                    return self.send(server.pool.submit(filaments.ridge_display,req).result())
+                args = parse_qs(parsed.query,strict_parsing=True,max_num_fields=4)
+                def read_review():
+                    if filaments is not (hub.filaments or getattr(server,'filaments',None)):
+                        raise ValueError('The filament sample changed. Reopen it from Home.')
+                    if 'sample' in args and args['sample']!=[filaments.config.get('sample')]:
+                        raise ValueError('Reopen the original filament sample from Home.')
+                    if path!='/api/filaments' or 'review' in args:
+                        if args.get('review')!=[filaments.identity]:
+                            raise ValueError('This review belongs to a different sample. Reopen it from Home.')
+                    if path=='/api/filaments':
+                        return filaments.state()
+                    if path=='/api/filaments/ridge':
+                        return filaments.ridge_display({k:int(args[k][0]) for k in ('field','version')})
+                    if args.get('version')!=[str(filaments.version)]:
+                        raise ValueError('The review changed. Reload before downloading.')
+                    return filaments.export()
+                if path in ('/api/filaments','/api/filaments/ridge'):
+                    return self.send(server.pool.submit(read_review).result())
                 if path=='/api/filaments/export':
-                    content = server.pool.submit(filaments.export).result()
+                    content = server.pool.submit(read_review).result()
                     self.send_response(200)
                     data = json.dumps(content,allow_nan=False,separators=(',',':')).encode()
                     self.send_header('Content-Type','application/json')
@@ -91,6 +104,10 @@ class SampleHandler(Handler):
                     self.wfile.write(data)
                     return
                 if re.fullmatch(r'/filaments/image/[0-9]{1,4}\.jpg',path):
+                    # Review images stay fixed across edits, but another sample may
+                    # have an identically named JPEG with the same dimensions.
+                    if args.get('review')!=[filaments.identity]:
+                        raise ValueError('The filament image changed. Reopen the original sample.')
                     return self.send((filaments.folder/Path(path).name).read_bytes(),'image/jpeg')
             sample = hub.sample
             if sample is None:
@@ -119,9 +136,11 @@ class SampleHandler(Handler):
                 return
             if path=='/api/download':
                 name = name_of(val('name'))
-                if hub.runs[name]['status']!='completed':
-                    raise ValueError('Wait for the completed batch')
-                src = sample.real/'runs'/name/'picks.jsonl'
+                with hub.lock:
+                    if (sample is not hub.sample or query.get('sample')!=[sample.real.name]
+                            or hub.runs[name]['status']!='completed'):
+                        raise ValueError('Open the matching completed run to download its picks.')
+                    src = sample.real/'runs'/name/'picks.jsonl'
                 with src.open('rb') as stream:
                     self.send_response(200)
                     self.send_header('Content-Type','application/x-ndjson')
@@ -192,6 +211,8 @@ class SampleHandler(Handler):
                         raise ValueError('No filament dataset is open')
                     if hub.busy:
                         raise ValueError('Wait for the current operation.')
+                    if event.pop('review',None)!=filaments.identity:
+                        raise ValueError('The filament sample changed. Reopen it from Home.')
                     if self.path.endswith('/trace'):
                         return filaments.preview(event)
                     return filaments.edit(event,server.trainer,server.pool)
@@ -207,6 +228,20 @@ class SampleHandler(Handler):
             return self.send(server.pool.submit(dispatch).result())
         except (KeyError,TypeError,ValueError,RuntimeError,OSError,OverflowError) as exc:
             self.send(dict(error=str(exc)),status=400)
+
+
+def reopen_last(hub):
+    """A stale pointer must not prevent access to the other saved samples."""
+    pointer = hub.root/'.active'
+    if not pointer.is_file():
+        return
+    try:
+        hub.open(read_json(pointer))
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError,
+            RuntimeError, EOFError, OverflowError, BadZipFile, EncoderUnavailable) as exc:
+        hub.sample, hub.runs = None, {}
+        hub.error = ('Could not reopen the last sample. Choose a saved sample or create a new one. '
+                     f'Check the sample folder and its saved files ({type(exc).__name__}).')
 
 
 def main(*,room_class=TeachingRoom,instance_info=None):
@@ -281,13 +316,8 @@ def main(*,room_class=TeachingRoom,instance_info=None):
             hub.open(a.name)
         except EncoderUnavailable as exc:
             p.error(str(exc))
-    elif (a.root/'.active').is_file():
-        active = read_json(a.root/'.active')
-        try:
-            hub.open(active)
-        except EncoderUnavailable as exc:
-            # Preserve the selected model. Other samples can still open here.
-            hub.error = f'Could not reopen {active}. {exc}'
+    else:
+        reopen_last(hub)
     filaments = None
     if a.filaments:
         from filament_session import FilamentSession
@@ -297,7 +327,7 @@ def main(*,room_class=TeachingRoom,instance_info=None):
             fcntl.flock(filament_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:
             p.error('A picker server already owns this filament session')
-        filaments = FilamentSession(folder,device=a.device)
+        filaments = FilamentSession(folder,device=hub.interactive_device())
     if a.socket:
         if a.socket.parent.stat().st_mode & 0o077 or a.socket.parent.stat().st_uid!=os.getuid():
             p.error('The Unix socket needs a private directory owned by this user')
@@ -308,7 +338,7 @@ def main(*,room_class=TeachingRoom,instance_info=None):
     try:
         with srv,ThreadPoolExecutor(max_workers=1) as pool,ThreadPoolExecutor(max_workers=1) as trainer:
             srv.hub,srv.pool,srv.trainer = hub,pool,trainer
-            srv.teaching = room_class(device=a.device,hub=hub)
+            srv.teaching = room_class(device=hub.device,hub=hub)
             if filaments is not None:
                 srv.teaching.filament_url='/filaments'
             srv.filaments = filaments

@@ -300,10 +300,23 @@ class FilamentProductionTests(unittest.TestCase):
             meta = self.freeze(self.root)
             self.assertEqual(meta['join'],state['join'])
             self.assertRaisesRegex(ValueError,'settings',load,self.root,dict(meta,join={'enabled':False}))
+            self.assertRaisesRegex(ValueError,'rejected paths',self.send,'join',join=dict(ignore_rejections='true'))
+            clean = self.send('join',join=dict(state['join'],ignore_rejections=True))
+            self.assertEqual(clean['key'],state['key'])
+            self.assertEqual(clean['fields'][1]['predicted'],expected)
+            self.assertEqual((state['summary']['pred_traces'],clean['summary']['pred_traces']),(0,1))
+            self.assertEqual(clean['fields'][1]['labels'],state['fields'][1]['labels'])
+            folder = self.root/'clean'
+            folder.mkdir()
+            clean_meta = self.freeze(folder)
+            with np.load(folder/'model.npz') as archive:
+                self.assertEqual(json.loads(archive['blocked'].item()),{})
+            self.assertEqual(self.send('undo')['fields'][1]['predicted'],rejected)
             self.send('join',join=dict(enabled=False))
             predict = load(self.root,meta)
             a,b = [np.load(self.sample.data/row['raw']) for row in self.sample.rows]
             one,two = [row['uid'] for row in self.sample.rows]
+            self.assertEqual(load(folder,clean_meta)(b,exposure_uid=two),expected)
             self.assertEqual(predict(b,exposure_uid=two),rejected)
             self.assertEqual(predict(a,exposure_uid=one),expected)
             self.assertEqual(predict(a,exposure_uid=two),expected)

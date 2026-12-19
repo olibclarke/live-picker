@@ -13,7 +13,7 @@ import secrets
 import numpy as np
 from scipy.spatial import cKDTree
 
-from filament_fit import Fitter, evaluate, network, DEFAULT_THRESHOLD, NETWORKS
+from filament_fit import DamagedFit, Fitter, evaluate, network, DEFAULT_THRESHOLD, NETWORKS
 from filament_geometry import arc_length_A, export_rows, segment_rows
 import filament_join
 from filament_model import arc, follow, resample, smooth_path
@@ -21,6 +21,7 @@ from model_library import ModelLibrary
 
 
 FIT_FLAGS = ('update','mixed','fused')
+FIT_DIGESTS = ('weights_sha256','result_sha256')
 
 
 def fit_options(snapshot):
@@ -147,7 +148,28 @@ class FilamentSession:
                                 method='filter',model_id='custom',key=self.fit.key(seeds))
             self.history = [snapshot]
             self.cursor, self.version = 0, secrets.randbits(46)
-        self.model = self.resolve(self.current)
+        migrate = (self.production and self.current['method'] in NETWORKS
+                   and 'result_sha256' not in self.current)
+        try:
+            self.model = self.resolve(self.current)
+        except DamagedFit:
+            if not self.production or self.current['model_id']!='custom':
+                raise
+            # Keep the on-disk journal and all user labels. Start in drawing
+            # mode, never train as a side effect of opening the sample.
+            cur = deepcopy(self.current)
+            for k in (*FIT_FLAGS,*FIT_DIGESTS):
+                cur.pop(k,None)
+            cur.update(damaged_key=cur.get('key'),key=self.fit.key([]),method='filter',
+                       start_model=None,trained=[],round=0,join=filament_join.settings())
+            self.history[self.cursor] = cur
+            self.version = secrets.randbits(46)
+            self.model = self.resolve(cur)
+            self.error = ('Saved filament fit missing or damaged. Your labels are preserved. '
+                          'Select the starting model again if needed, then choose Fit YOLO.')
+        else:
+            if migrate:
+                self._write_journal(self.history,self.cursor,self.version)
 
     def read_presets(self, path):
         data = json.loads(path.read_text())
@@ -178,7 +200,7 @@ class FilamentSession:
             raise ValueError('Unknown filament model')
         preset = self.presets[name]
         labels = deepcopy(self.config.get('initial',[])[:preset['n']])
-        for k in FIT_FLAGS:
+        for k in (*FIT_FLAGS,*FIT_DIGESTS):
             snapshot.pop(k,None)
         snapshot['labels'][0] = labels
         snapshot.update(trained=deepcopy(labels),threshold=preset['threshold'],round=int(bool(labels)),start_model=None,
@@ -202,20 +224,29 @@ class FilamentSession:
                 raise ValueError('Filament preset differs from the saved review')
         if model is None:
             current = getattr(self,'model',None)
-            if not reload and current is not None and current['key']==key:
+            if (not reload and current is not None and current['key']==key
+                    and snapshot.get('result_sha256')==self.current.get('result_sha256')):
                 model = current
-            elif name!='custom' or (trained and method not in self.fit_methods):
+            elif method in NETWORKS or name!='custom' or (trained and method not in self.fit_methods):
                 try:
-                    model = self.fit.load(key)
-                except FileNotFoundError as exc:
-                    raise ValueError(f'Missing saved filament fit for {name}') from exc
+                    model = self.fit.load(key,**{k:snapshot[k] for k in FIT_DIGESTS if k in snapshot})
+                except (FileNotFoundError,ValueError,KeyError) as exc:
+                    raise DamagedFit(f'Missing or damaged filament fit for {name}. Restore its saved files.') from exc
             else:
                 model = self.fit.fit(trained,**options)
         if (not isinstance(model,dict) or model.get('key')!=key or model.get('method','filter')!=method
+                or not isinstance(model.get('training',{}),dict)
                 or model.get('training',{}).get('start_model')!=snapshot.get('start_model')
                 or not isinstance(model.get('predictions'),list)
+                or not all(isinstance(row,list) for row in model['predictions'])
                 or len(model['predictions'])!=len(self.config['fields'])):
-            raise ValueError('Mismatched filament fit')
+            raise DamagedFit('Mismatched filament fit')
+        if method in NETWORKS:
+            if 'weights_sha256' in snapshot and model.get('weights_sha256')!=snapshot['weights_sha256']:
+                raise DamagedFit('Filament weights differ from this review')
+            if 'result_sha256' not in snapshot:
+                # Only an intact older fit can be upgraded.
+                snapshot.update(self.fit.pin(model))
         return model
 
     @property
@@ -260,13 +291,16 @@ class FilamentSession:
             # pointing at an unusable selection.
             for i in range(len(model['predictions'])):
                 self._paths(i,history[cursor],model)
-        data = dict(history=history,cursor=cursor,version=self.version+1,identity=self.identity)
+        self._write_journal(history,cursor,self.version+1)
+        self.history, self.cursor, self.version = history, cursor, self.version+1
+        self.model = model
+        self.error = None
+
+    def _write_journal(self, history, cursor, version):
+        data = dict(history=history,cursor=cursor,version=version,identity=self.identity)
         tmp = self.journal.with_suffix('.tmp')
         tmp.write_text(json.dumps(data,allow_nan=False,separators=(',',':')))
         tmp.replace(self.journal)
-        self.history, self.cursor, self.version = history, cursor, data['version']
-        self.model = model
-        self.error = None
 
     def _paths(self, i, cur, model, *, ridge=None):
         """Join score-passing raw proposals before measuring or filtering length."""
@@ -278,7 +312,7 @@ class FilamentSession:
         raw = [t for t in model['predictions'][i] if t['score']>=cur['threshold']]
         options = cur['join']
         if options['enabled']:
-            blocked = rejected_paths(cur['labels'][i])
+            blocked = [] if options.get('ignore_rejections') else rejected_paths(cur['labels'][i])
             tag = cur['threshold'], options, blocked
             if i in self.joined and self.joined[i][0]==tag:
                 return self.joined[i][1]
@@ -321,7 +355,8 @@ class FilamentSession:
                 and (cur['method']!='yolo' or pending)):
             issue = self.fit.yolo_fit_issue(cur['labels'][0])
         joining = cur['join']['enabled']
-        blocked = [rejected_paths(labels) for labels in cur['labels']] if joining else None
+        blocked = ([rejected_paths(labels) for labels in cur['labels']]
+                   if joining and not cur['join'].get('ignore_rejections') else None)
         tag = self.model['key'], cur['model_id'], threshold, floor, cur['join'], blocked
         if self.cached is None or tag != self.cached[0]:
             predictions, longest = [], floor
@@ -345,7 +380,8 @@ class FilamentSession:
         if joining:
             for f, raw in zip(fields,self.model['predictions'],strict=True):
                 f['originals'] = [t for t in raw if t['score']>=threshold]
-        return dict(title=config['title'],version=self.version,width=self.shape[1],height=self.shape[0],
+        return dict(title=config['title'],version=self.version,review_id=self.identity,
+                    width=self.shape[1],height=self.shape[0],
                     production=self.production,sample=config.get('sample'),input=config.get('input'),
                     key=self.model['key'],has_references=any(f['refs'] for f in fields),
                     psize=self.fit.psize,diameter=config['diameter'],spacing=config['spacing'],
@@ -522,7 +558,7 @@ class FilamentSession:
             parent = None
             # Keep numerical settings in the journal so undo and reopening
             # always resolve the actual reviewed fit, even after a restart.
-            for k in FIT_FLAGS:
+            for k in (*FIT_FLAGS,*FIT_DIGESTS):
                 cur.pop(k,None)
             if action=='start_model':
                 if 'yolo' not in self.fit_methods or 'model_id' not in event:
@@ -568,6 +604,8 @@ class FilamentSession:
                 cur['mixed'] = True
             options = fit_options(cur)
             cur.update(model_id='custom',key=self.fit.key(cur['trained'],**options))
+            if cur.get('damaged_key')==cur['key']:
+                options['damaged_key'] = cur.pop('damaged_key')
             if action=='refit' and cur['method']=='yolo':
                 visible = self.field(event) if 'field' in event else 0
                 options.update(visible=visible,parent=parent,on_field=self._stage(cur,visible,coordinator))

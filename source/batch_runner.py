@@ -245,7 +245,8 @@ def _device_workers(predictors, items, threshold, filament, paused, *, staged):
 @torch.inference_mode()
 def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, diameter: float,
         threshold: float, paused: Event, progress: Callable, batch_size=4, overlap_scorer=None,
-        predict_plane=None, predict_planes=None, spacing=None, filament_axes=None, read_workers=1) -> bool:
+        predict_plane=None, predict_planes=None, spacing=None, filament_axes=None, read_workers=1,
+        prefetch=True) -> bool:
     """Return False at a pause boundary, True on completion.
 
     The optional scorer annotates each in-bounds point with an overlap score,
@@ -350,7 +351,7 @@ def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, dia
                 # Let a free reader start the next batch as soon as it
                 # finishes its own file, even if a slower read is pending.
                 end = min(total, done + batch_size)
-                following = ahead(end) if end < total else None
+                following = ahead(end) if prefetch and end < total else None
                 images = list(pending)
                 pending = following
                 if paused.is_set() or any(a is None for a in images):
@@ -371,8 +372,9 @@ def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, dia
                             if not granted:
                                 return False
                             fields.append(predict_plane(a,threshold))
+                    del a  # Release the last plane before starting the next bounded read.
                 else:
-                    with gpu_scheduler.slot('production', cancel=paused) as granted:
+                    with gpu_scheduler.slot('production', cancel=paused, device=device) as granted:
                         if not granted:
                             return False
                         logits = net(images.to(device)).permute(0, 2, 3, 1)
@@ -404,4 +406,6 @@ def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, dia
                 report()
                 if paused.is_set():
                     return done == total
+                if not prefetch and done < total:
+                    pending = ahead(done)
         return True

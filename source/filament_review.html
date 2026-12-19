@@ -325,7 +325,9 @@ kbd {font:11px ui-monospace,monospace;opacity:.8}
       <input type="range" id="max-gap" min="0.5" max="16" step="0.5" value="10">
       <label for="stiffness">Filament stiffness <output id="stiffness-value" for="stiffness"></output></label>
       <input type="range" id="stiffness" min="0.25" max="4" step="0.25" value="1">
-      <p class="sub">Higher stiffness favors straighter connections. Rejected paths block joins. The length filter runs after joining.</p>
+      <p class="sub">Higher stiffness favors straighter connections. The length filter runs after joining.</p>
+      <label><input id="ignore-rejections" type="checkbox">Ignore review rejections when joining</label>
+      <p class="sub">By default, rejected paths block joins on matching images, including test images. Check this for a model-only comparison. Training still uses field 1.</p>
       <label id="originals-label" hidden title="All fragments above the score cutoff, before joining and length filtering. Display only."><input id="originals" type="checkbox">Show original fragments in gray</label>
     </details>
   </section>
@@ -512,8 +514,14 @@ function error(message='') {
   $('alert').hidden = !message;
 }
 async function request(body,path=api,signal) {
-  const result = await fetch(path,body ? {method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({version:state.version,...body}),signal} : {cache:'no-store',signal});
+  const url=new URL(path,location.href);
+  if(!body){
+    const name=state?.sample||new URLSearchParams(location.search).get('sample');
+    if(name)url.searchParams.set('sample',name);
+    if(state)url.searchParams.set('review',state.review_id);
+  }
+  const result = await fetch(url,body ? {method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({version:state.version,...body,review:state.review_id}),signal} : {cache:'no-store',signal});
   const data = await result.json();
   if (!result.ok) throw new Error(data.error || 'Request failed. Reload the current state.');
   return data;
@@ -906,10 +914,11 @@ function joinControls(disabled) {
   const cfg=state.join;
   $('join-controls').hidden=!cfg || methodOf(state)!=='yolo' || (state.trained_count===0 && !savedPreview());
   if ($('join-controls').hidden) return;
-  for (const id of ['join','max-gap','stiffness']) $(id).disabled=disabled;
+  for (const id of ['join','max-gap','stiffness','ignore-rejections']) $(id).disabled=disabled;
   // Leave the submitted controls in place until the response arrives.
   if (!sending) {
     $('join').checked=cfg.enabled;
+    $('ignore-rejections').checked=!!cfg.ignore_rejections;
     $('max-gap').value=cfg.max_gap;
     $('stiffness').value=cfg.stiffness;
     joinReadouts();
@@ -924,8 +933,8 @@ function joinControls(disabled) {
 }
 function applyJoin(e) {
   if (locked() || draft || !state.join) return;
-  const key={join:'enabled','max-gap':'max_gap',stiffness:'stiffness'}[e.target.id];
-  const join={...state.join,[key]:key==='enabled' ? e.target.checked : e.target.valueAsNumber};
+  const key={join:'enabled','max-gap':'max_gap',stiffness:'stiffness','ignore-rejections':'ignore_rejections'}[e.target.id];
+  const join={...state.join,[key]:e.target.type==='checkbox' ? e.target.checked : e.target.valueAsNumber};
   if (join[key]===state.join[key]) return controls();
   joinStatus=join.enabled ? 'Checking gaps across all images…' : 'Restoring original traces…';
   sync({action:'join',join});
@@ -1052,7 +1061,7 @@ function controls() {
     'Configure a run using the fitted '+methodName(state)+' at cutoff '+fmt(state.threshold,2)+
     (state.join?.enabled ? ' with fragment joining' : '')+' and minimum length '+(state.min_length_A ?? 0)+' Å.';
   if (block || busy || lengthPreview) $('export').removeAttribute('href');
-  else $('export').href=api+'/export';
+  else $('export').href=api+'/export?'+new URLSearchParams({version:state.version,review:state.review_id});
   for (const id of ['select','trace','draw','move','pan']) {
     $(id).setAttribute('aria-pressed',String(tool===id));
     $(id).disabled = !img || block || (id!=='select' && id!=='pan' && busy);
@@ -1126,7 +1135,8 @@ function controls() {
       state.pending || !state.trained_count ? 'Fit the field 1 labels to update predictions before starting a run.' :
       changingMethod ? 'Showing the saved '+methodName(state)+'. Fit YOLO on these labels to start a new run.' :
       'Check the predictions and adjust the cutoff, then choose Run filaments.';
-    put('train-note',(current().training ? '' : 'Edits here affect the reviewed download only. ')+note);
+    put('train-note',(current().training ? '' : state.join?.enabled&&!state.join.ignore_rejections ?
+      'Rejections here also block joins on this image in production. ' : 'Edits here affect the reviewed download only. ')+note);
   } else if (changingMethod && $('refit-method').value==='yolo' && state.trained_count) {
     put('train-note','This '+methodName(state)+' preset is for comparison only. Fit YOLO to use the field 1 labels.');
   } else put('train-note',current().training && !train.length && !state.round
@@ -1164,6 +1174,7 @@ async function loadField(i,link=null) {
   $('loading').hidden=false;
   try {
     const url=new URL(current().image,location.href);
+    url.searchParams.set('review',state.review_id);
     if (url.origin!==location.origin) throw new Error('Expected a local micrograph URL.');
     const image=new Image();
     image.src=url.href;
@@ -1824,7 +1835,7 @@ $('run-filaments').onclick=()=>{
   if (!canRun()) return;
   location.assign('/?'+new URLSearchParams({run:'filament',sample:state.sample,version:state.version,
     model_id:state.key,input:state.input,threshold:state.threshold,min_length_A:state.min_length_A ?? 0,
-    ...(state.join?.enabled ? {max_gap:state.join.max_gap,stiffness:state.join.stiffness} : {})}));
+    ...(state.join?.enabled ? {max_gap:state.join.max_gap,stiffness:state.join.stiffness,ignore_rejections:state.join.ignore_rejections?1:0} : {})}));
 };
 $('refit').onclick=() => sync({action:'refit',field,method:$('refit-method').value || undefined});
 $('threshold').oninput=e => { put('value',fmt(+e.target.value,2));put('activity','Release to apply'); };
@@ -1833,7 +1844,7 @@ $('threshold').onchange=e => {
   if (state.threshold!==threshold) sync({action:'threshold',threshold});
   else controls();
 };
-$('join').onchange=applyJoin;
+$('join').onchange=$('ignore-rejections').onchange=applyJoin;
 $('join-count').onclick=()=>{
   focusBridge();
   controls();

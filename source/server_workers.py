@@ -154,7 +154,9 @@ class Workers:
     def __init__(self, root, cs_url, web_url, device, max_workers, idle_minutes):
         self.root = private(root)
         self.users = private(root/'users')
-        self.config = dict(cs_url=cs_url,web_url=web_url,device=device,queue=private(root/'queue'))
+        # Keep liveness locks local even with a network home or TMPDIR.
+        self.runtime = tempfile.TemporaryDirectory(prefix='lp-queue-',dir='/tmp')
+        self.config = dict(cs_url=cs_url,web_url=web_url,device=device,queue=private(Path(self.runtime.name)))
         self.limit = max_workers
         self.idle = idle_minutes*60
         self.lock = threading.RLock()
@@ -233,6 +235,10 @@ class Workers:
                 if not worker.auth.get('relion_only') and time.monotonic()-worker.checked>=60:
                     try:
                         server_auth.validate(self.config['cs_url'],worker.auth)
+                    except server_auth.ValidationUnavailable:
+                        # Do not advance checked or touch the session. Every retry
+                        # must revalidate before requests can reach the worker.
+                        raise
                     except RuntimeError:
                         with self.lock:
                             # Never attach another browser to a revoked worker.
@@ -287,6 +293,7 @@ class Workers:
             self.active.clear()
         for worker in workers:
             worker.close()
+        self.runtime.cleanup()
 
 
 def _child():

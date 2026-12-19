@@ -52,7 +52,7 @@ class StubWorker:
     def request(self, method, target, body, mime):
         self.received.append((method, target, body, mime))
         if target in gateway.PAGES:
-            content = b'<head></head><body><header></header>"/api/hub" "live-picker.pause."</body>'
+            content = b'<head></head><body><header></header>"/api/hub" "live-picker.pause." "live-picker.species."</body>'
             content_type = 'text/html'
         else:
             content = json.dumps(dict(owner=self.auth['user_id'], images=[
@@ -228,6 +228,7 @@ class ServerTests(unittest.TestCase):
         tag = re.search(rb'name="page" value="([a-f0-9]{32})"', page)[1].decode()
         self.assertIn(f'/s/{tag}/api/hub'.encode(), page)
         self.assertIn(f'live-picker.pause.{tag}.'.encode(), page)
+        self.assertIn(f'live-picker.species.{tag}.'.encode(), page)
         return cookie, tag
 
     def test_origin_body_and_sign_in(self):
@@ -277,6 +278,25 @@ class ServerTests(unittest.TestCase):
                 self.assertTrue(image.startswith(prefix+'/'))
                 self.request(image, 200, cookie)
                 self.assertEqual(worker.received[-1][1], image[len(prefix):])
+
+    def test_timeout_blocks_access_until_validated_without_losing_sessions(self):
+        a, tag = self.login('one')
+        b, _ = self.login('one')
+        worker = self.workers.sessions[a].worker
+        worker.running = True
+        worker.checked -= 61
+        previous = worker.checked
+        self.validate.side_effect = server_auth.ValidationUnavailable()
+        received = len(worker.received)
+        self.request('/s/'+tag+'/api/hub',503,a)
+        self.assertEqual(len(worker.received),received)
+        self.assertEqual(worker.checked,previous)
+        self.assertTrue({a,b} <= self.workers.sessions.keys())
+        self.validate.side_effect = None
+        self.request('/s/'+tag+'/api/hub',200,a)
+        self.assertGreater(worker.checked,previous)
+        self.assertFalse(self.workers.config['queue'].is_relative_to(self.workers.root))
+        worker.running = False
 
     def test_idle_expiry_revocation_and_worker_lifetime(self):
         a, tag = self.login('one')

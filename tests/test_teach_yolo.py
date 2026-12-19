@@ -28,6 +28,24 @@ class TeachYOLO(unittest.TestCase):
             capability.assert_called_once_with(torch.device('cuda:1'))
             capability.return_value=(8,0)
             self.assertTrue(y.native_bf16('cuda'))
+            with patch.object(torch.cuda,'device') as context:
+                self.assertTrue(y.native_bf16('cuda:2'))
+                context.assert_called_once_with(torch.device('cuda:2'))
+
+    def test_small_particle_memory_preflight_counts_every_labelled_field(self):
+        grid,_=y.geometry((4096,4096),32)
+        self.assertEqual(grid,(9216,9216))
+        with (patch.object(y,'_host_free',return_value=64*2**30),
+              patch.object(y,'_cuda_free',return_value=12*2**30) as free):
+            y.check_grid([grid],'cuda:2',training=True)
+            free.assert_called_once_with(torch.device('cuda:2'))
+            with self.assertRaisesRegex(ValueError,'GPU memory'):
+                y.check_grid([grid]*8,'cuda:2',training=True)
+            with self.assertRaisesRegex(ValueError,'filters'):
+                y.check_grid([(40960,40960)],'cuda:2',training=True)
+        with patch.object(y,'_host_free',return_value=8*2**30):
+            with self.assertRaisesRegex(ValueError,'host memory'):
+                y.check_grid([grid],'cpu',training=False)
 
     def test_rejection_replay_respects_ownership_padding_and_positive_guards(self):
         class Head(nn.Module):

@@ -38,43 +38,122 @@ def cs_version(value):
     return match[1]
 
 
+def _compatible_environment(env, expected, platform_id):
+    """Validate even legacy caches before executing them as the picker."""
+    python, marker = env/"bin"/"python", env/".picker-requirements"
+    if (not env.is_dir() or env.is_symlink() or env.stat().st_uid != os.getuid()
+            or env.stat().st_mode & 0o077 or not python.is_file() or not marker.is_file()):
+        return False
+    try:
+        if marker.read_text() != expected:
+            return False
+        # A shared home can contain environments from a different architecture,
+        # or point to a Python installation removed during a system upgrade.
+        probe = ("import sys,sysconfig,platform,pathlib;"
+                 "print(sysconfig.get_platform(),platform.machine(),sys.implementation.cache_tag,"
+                 "pathlib.Path(sys.prefix).resolve(),pathlib.Path(sys._base_executable).resolve())")
+        actual = subprocess.check_output([str(python), "-I", "-c", probe], text=True,
+                                         timeout=15, stderr=subprocess.DEVNULL).strip()
+        return actual == f"{platform_id} {env.resolve()} {Path(sys._base_executable).resolve()}"
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return False
+
+
 def setup_environment(data, version, *, lab_http=False):
-    """Bootstrap once per Python and server minor. No install into the caller's Python."""
+    """Install into a fresh private directory, keeping existing environments intact."""
+    import fcntl
+    import platform
+    import sysconfig
     if sys.version_info[:2] not in ((3,11), (3,12)):
         python = shutil.which("python3.11") or shutil.which("python3.12")
         if not python or Path(python).resolve() == Path(sys.executable).resolve():
             raise ValueError("Install Python 3.11 or 3.12 with venv, then repeat the setup command.")
         os.execv(python, [python, "-I", *sys.argv])
+    if sys.platform == "darwin" and platform.machine() != "arm64":
+        raise ValueError("PyTorch 2.3+ requires native Apple silicon Python on macOS. "
+                         "Use arm64 Python outside Rosetta or connect to a shared Linux picker.")
     flavor = f"cs{version}" if version else "relion"
-    env = data/"envs"/f"py3{sys.version_info.minor}-{flavor}"
-    if Path(sys.prefix).resolve() == env.resolve():
-        return
-    env.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if env.is_symlink() or env.stat().st_uid != os.getuid() or env.stat().st_mode & 0o077:
-        raise ValueError(f"Use a private, user-owned environment directory at {env}")
-    python = str(env/"bin"/"python")
+    legacy = f"py3{sys.version_info.minor}-{flavor}"
     requirements = ["numpy>=1.26,<3", "Pillow>=10", "torch>=2.3", "torchvision", "scipy>=1.11",
                     "mrcfile>=1.5,<2", "ultralytics==8.3.228"]
     if version:
         requirements.append(f"cryosparc-tools~={version}.0")
     if lab_http:
         requirements.append("PyNaCl>=1.6,<2")
-    marker = env/".picker-requirements"
     expected = "\n".join(requirements)
-    if not (Path(python).is_file() and marker.is_file() and marker.read_text() == expected):
-        print(f"Setting up Live Picker ({flavor}) in {env}", flush=True)
-        packages = "PyTorch, Ultralytics and the CryoSPARC client" if version else "PyTorch and Ultralytics"
-        print(f"Installing {packages}. This may take several minutes.", flush=True)
+    platform_id = f"{sysconfig.get_platform()} {platform.machine()} {sys.implementation.cache_tag}"
+    fingerprint = sha256(f"{platform_id}\n{expected}\n{Path(sys._base_executable).resolve()}".encode()).hexdigest()[:16]
+    name = f"{legacy}-{fingerprint}"
+    root = data/"envs"
+    root.mkdir(mode=0o700,parents=True,exist_ok=True)
+    if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o022:
+        raise ValueError(f"Use a private, user-owned environment directory at {root}")
+    # Serialize installation. Do not move a venv after creation, its scripts
+    # may embed the absolute interpreter path.
+    with (root/".setup.lock").open("ab") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        choices = [root/name, *sorted(root.glob(name+"-*")), root/legacy]
+        env = next((p for p in choices if _compatible_environment(p,expected,platform_id)),None)
+        if env is None:
+            env = root/name
+            if env.exists() or env.is_symlink():
+                from tempfile import mkdtemp
+                env = Path(mkdtemp(prefix=name+"-",dir=root))
+            else:
+                env.mkdir(mode=0o700)
+            python = str(env/"bin"/"python")
+            print(f"Setting up Live Picker ({flavor}) in {env}",flush=True)
+            print("Installing dependencies. This may take several minutes.",flush=True)
+            try:
+                subprocess.run([sys.executable, "-I", "-m", "venv", str(env)], check=True)
+                subprocess.run([python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
+                                "install", "--quiet", *requirements], check=True)
+                subprocess.run([python, "-I", "-m", "pip", "--disable-pip-version-check", "check"], check=True)
+            except subprocess.CalledProcessError:
+                raise ValueError("Installation failed. Check Python venv, network access, disk space "
+                                 "and the server version, then repeat --setup.") from None
+            (env/".picker-requirements").write_text(expected)
+            if not _compatible_environment(env,expected,platform_id):
+                raise ValueError("Could not verify the new Python environment. Check the interpreter and filesystem.")
+    if Path(sys.prefix).resolve() != env.resolve():
+        os.execv(str(env/"bin"/"python"), [str(env/"bin"/"python"), "-I", *sys.argv])
+
+
+def check_models(device):
+    """Verify and execute both offline model paths on the requested device."""
+    import torch
+    import filament_yolo
+    import teach_yolo
+    torch.set_num_threads(min(4,torch.get_num_threads()))
+    errors = []
+    for name, engine in (("Single particles",teach_yolo),("Filaments",filament_yolo)):
         try:
-            subprocess.run([sys.executable, "-I", "-m", "venv", str(env)], check=True)
-            subprocess.run([python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
-                            "install", "--quiet", *requirements], check=True)
-            subprocess.run([python, "-I", "-m", "pip", "--disable-pip-version-check", "check"], check=True)
-        except subprocess.CalledProcessError:
-            raise ValueError("Installation failed. Check Python venv, network access, disk space "
-                             "and the server version, then repeat --setup.") from None
-        marker.write_text(expected)
-    os.execv(python, [python, "-I", *sys.argv])
+            available, reason = engine.availability(device)
+            if not available:
+                raise ValueError(reason)
+            if engine is teach_yolo:
+                net = engine._model(engine.weight_path(),device,seed=1)
+                # A mismatched torch/torchvision pair may import successfully
+                # while the compiled operators are missing on this device.
+                from torchvision.ops import nms
+                box = torch.tensor([[0.,0.,1.,1.]], device=device)
+                if nms(box,torch.ones(1,device=device),.5).tolist()!=[0]:
+                    raise ValueError("Invalid torchvision output")
+                channels = 3
+            else:
+                net = engine.create(device,pretrained=True)
+                channels = 1
+            with torch.inference_mode():
+                y = net.eval()(torch.zeros((1,channels,64,64),device=device))
+                if isinstance(y,tuple):
+                    y = y[0]
+                if not torch.isfinite(y).all().item():
+                    raise ValueError("Non-finite model output")
+            print(f"{name} — verified weights and inference on {device}.")
+        except Exception as exc:
+            errors.append(f"{name} — {exc or type(exc).__name__}")
+    if errors:
+        raise ValueError("YOLO check failed. " + " ".join(errors))
 
 
 def prepare_model(label, engine):
@@ -143,7 +222,8 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--configure", action="store_true", help="Legacy setup using a plaintext settings file")
-    mode.add_argument("--check", action="store_true", help="Check local imports and settings without connecting")
+    mode.add_argument("--check", action="store_true", help="Check imports and verify both models on the selected device without connecting")
+    mode.add_argument("--check-imports", action="store_true", help="Check imports only, without models or a server")
     mode.add_argument("--test-connection", action="store_true", help="Verify CryoSPARC access and exit without opening a project")
     mode.add_argument("--source", type=Path, metavar="ZIP", help="Save the complete AGPL source archive without installing anything")
     mode.add_argument("--license", action="store_true", help="Show the GNU AGPL v3 license and exit")
@@ -194,6 +274,7 @@ def main():
         parser.add_argument("--"+name)
     parser.add_argument("--seed", action="store_true")
     opts = parser.parse_args()
+    opts.check = opts.check or opts.check_imports
     if opts.relion_accounts and not (opts.server and opts.relion_root):
         parser.error("--relion-accounts requires --server and a shared --relion-root.")
     if opts.relion:
@@ -306,7 +387,7 @@ def main():
                     prepare_model("Filament", filament_yolo)
                 except URLError:
                     parser.error("YOLO download failed. Check access to GitHub or install the verified weights locally.")
-                except (OSError, ValueError, RuntimeError) as exc:
+                except (OSError, ValueError, RuntimeError, EOFError, zipfile.BadZipFile) as exc:
                     parser.error(f"Could not prepare YOLO11n weights. {exc}")
                 if opts.prepare_yolo:
                     return
@@ -346,9 +427,11 @@ def main():
                   "CryoSPARC client found. Authentication has not been tested."))
             if opts.relion_root:
                 print("RELION — " + (relion_job.unavailable(opts.relion_root) or "Native job registration available."))
-            for label,engine in (("Single particles",teach_yolo), ("Filaments",filament_yolo)):
-                available, reason = engine.availability(opts.device)
-                print(f"{label} — YOLO ready." if available else f"{label} — YOLO unavailable. {reason}")
+            if not opts.check_imports:
+                try:
+                    check_models(opts.device)
+                except ValueError as exc:
+                    parser.error(str(exc))
             return
         if not opts.offline:
             try:

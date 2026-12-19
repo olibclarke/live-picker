@@ -832,7 +832,7 @@ const query=params=>new URLSearchParams(params).toString();
 window.teachReady=false;
 // Store display preferences in this tab only. They never change a fit or set
 // the CryoSPARC export threshold without an explicit choice in Run YOLO.
-const speciesKey=()=>"live-picker.species."+state.sample;
+const speciesKey=()=>"live-picker.species."+JSON.stringify([state.sample,state.species.map(s=>s.name)]);
 function rememberSpecies(){
   if(!joint())return;
   speciesCutoffs[activeSpecies]=threshold;
@@ -1159,8 +1159,11 @@ async function openSample(id){
       if(catalog.folderPicker)return;
       throw new Error("No samples are available.");
     }
-    if(!catalog.samples.some(s=>s.id===id))id=catalog.samples[0].id;
+    if(id==null)id=catalog.samples[0].id;
+    if(!catalog.samples.some(s=>s.id===id))
+      throw new Error("This sample is no longer open. Return to Home and open the original sample.");
     const next=await request("/state?"+query({sample:id}));
+    if(next.sample!==id)throw new Error("The active sample changed. Reopen it from Home.");
     const keys=next.sources?.length?next.sources:[];
     const params=new URLSearchParams(location.search);
     const restore=catalog.production && params.get("sample")===next.sample;
@@ -2017,6 +2020,7 @@ async function runScore(){
     }
   }finally{scoring=false;modelLibraryUI();}
 }
+let pendingURL;
 function rememberView(){
   rememberSpecies();
   const args={sample:state.sample,engine,...speciesArgs(),...gapArgs()};
@@ -2026,7 +2030,11 @@ function rememberView(){
     args.cutoff=cutoff();
     args.ranking=ranking;
   }
-  history.replaceState(null,"","?"+query(args));
+  // Browser history is optional. Avoid rate limits while dragging a slider.
+  clearTimeout(pendingURL);
+  pendingURL=setTimeout(()=>{
+    try{history.replaceState(null,"","?"+query(args));}catch{/* Keep the review usable. */}
+  },150);
 }
 function productionLink(){
   if(catalog?.production!==true||!state.yolo_available||sizing||changing||scoreFailed||draft()||

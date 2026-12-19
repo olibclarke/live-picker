@@ -110,7 +110,7 @@ class Pretraining:
                     self.check()
                     subset.add(*field)
                     yield field
-            self.net,self.fit = teach_pretrain.fit(checked_fields(),summary['diameter_px'],self.hub.device,
+            self.net,self.fit = teach_pretrain.fit(checked_fields(),summary['diameter_px'],self.hub.interactive_device(),
                 self.progress,total_fields=summary['fields'],total_positives=summary['positives'])
             with self.hub.lock:
                 self.check()
@@ -161,7 +161,7 @@ class Pretraining:
             model = library.save('particle',name,self.net,source=self.name,
                 input_kind=self.summary['input_kind'],diameter_A=sample.diameter)
         self.model_name = model['name']
-        session = TeachingSession(hub_source(sample),self.hub.device,library=library)
+        session = TeachingSession(hub_source(sample),sample.device,library=library)
         session.edit(dict(sample=self.name,version=session.version,op='start_model',model_id=model_id))
         write_json(sample.real/'pretrain.json',dict(info,seconds=monotonic()-self.start))
 

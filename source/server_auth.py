@@ -129,6 +129,31 @@ class _WorkerLogin(Login):
         return WorkerClient(self.url, api)
 
 
+class ValidationUnavailable(RuntimeError):
+    """Identity is unknown until the next successful server check."""
+
+
+def _temporary_failure(exc):
+    # The SDK can wrap an underlying HTTP exception. Never log its text.
+    try:
+        import httpx
+        transport_error = httpx.TransportError
+    except (ImportError, AttributeError):
+        transport_error = ConnectionError
+    for _ in range(6):
+        if exc is None:
+            break
+        status = getattr(getattr(exc,'response',None),'status_code',None)
+        if status is None:
+            status = getattr(exc,'status_code',None)
+        if isinstance(status,int):
+            return status in (408,429) or 500<=status<600
+        if isinstance(exc,(TimeoutError,ConnectionError,transport_error)):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
 def worker_login(url, auth):
     """Verify the pipe's user and instance before granting workspace access."""
     try:
@@ -140,8 +165,10 @@ def worker_login(url, auth):
         _, transport = login._checked(timeout=10)
         transport.close()
         return login
-    except Exception:
-        pass
+    except Exception as exc:
+        temporary = _temporary_failure(exc)
+    if temporary:
+        raise ValidationUnavailable("CryoSPARC could not verify your session. Please retry.")
     raise RuntimeError(_WorkerLogin.failure)
 
 

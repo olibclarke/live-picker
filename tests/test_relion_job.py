@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The native bridge registers one new job without modifying an earlier pick set."""
 import json
+from pathlib import Path
 import shutil
 import subprocess
 from threading import Event
@@ -60,6 +61,16 @@ class NativeJobTests(unittest.TestCase):
         command.assert_not_called()
         self.assertFalse((self.project / "External").exists())
 
+    @patch.object(relion_job, "_run")
+    def test_redirected_image_directory_is_rejected_before_publication(self, command):
+        old = self.project / "MotionCorr/job002"
+        moved = old.rename(old.parent / "job003")
+        old.symlink_to(moved.name, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "alias changed"):
+            self.publish()
+        command.assert_not_called()
+        self.assertFalse((self.project / "External").exists())
+
     @patch.object(relion_job, "_tools", return_value=("relion_pipeliner", 4))
     @patch.object(relion_job, "_run")
     def test_preexisting_job_or_corrupt_copy_never_scheduled(self, command, tools):
@@ -108,6 +119,72 @@ class NativeJobTests(unittest.TestCase):
             self.assertRaisesRegex(RuntimeError, "Response lost", self.publish)
         self.assertEqual(self.publish()["job"], "External/job018")
         self.assertEqual(len(star_table(self.pipeline, "pipeline_processes")), 1)
+
+    def test_partial_retry_rejects_changed_files_and_symlinks(self):
+        stage = self.data.base / 'stage'
+        job = self.project / 'External/job018'
+        for path in stage, job:
+            (path/'picks').mkdir(parents=True)
+            (path/'picks/1.star').write_text('coordinates')
+            (path/'autopick.star').write_text('list')
+        (stage/'live_picker.json').write_text('settings')
+        (stage/'run.sh').write_text('script')
+        def reject():
+            self.assertRaises(FileExistsError,relion_job._install,stage,job,'run.sh',True)
+            self.assertFalse((job/'live_picker.json').exists())
+        changed = job/'picks/1.star'
+        changed.write_text('edited')
+        reject()
+        self.assertEqual(changed.read_text(),'edited')
+        changed.unlink()
+        reject()
+        changed.symlink_to(stage/'picks/1.star')
+        reject()
+        changed.unlink()
+        changed.write_text('coordinates')
+        (job/'run.sh').write_text('changed script')
+        reject()
+        (job/'run.sh').unlink()
+        (job/'run.sh').symlink_to(stage/'run.sh')
+        reject()
+        (job/'run.sh').unlink()
+        self.assertRaises(FileExistsError,relion_job._install,stage,job,'run.sh',False)
+        existing = changed.stat().st_ino
+        relion_job._install(stage,job,'run.sh',True)
+        self.assertEqual(changed.stat().st_ino,existing)
+        self.assertEqual((job/'run.sh').read_text(),'script')
+
+    @unittest.skipUnless(shutil.which("relion_pipeliner"), "Optional native RELION job registration")
+    def test_interrupt_each_publication_step_and_resume_one_external_job(self):
+        job = self.project/'External/job018'
+        rename, run = Path.rename, relion_job._run
+        def before_add(binary, directory, *args):
+            if args[0]=='--addJob':
+                raise RuntimeError('before add')
+            return run(binary,directory,*args)
+        with patch.object(relion_job,'_run',side_effect=before_add):
+            self.assertRaisesRegex(RuntimeError,'before add',self.publish)
+        receipt = json.loads((self.folder/'relion-job.json').read_text())
+        for name in ('picks','autopick.star','live_picker.json',receipt['publication']+'.sh'):
+            def interrupt(path,dest):
+                if dest == job/name:
+                    raise RuntimeError('interrupted')
+                return rename(path,dest)
+            with patch.object(Path,'rename',interrupt):
+                self.assertRaisesRegex(RuntimeError,'interrupted',self.publish)
+            self.assertFalse((job/name).exists())
+        def missed(binary, directory, *args):
+            if args[0]=='--RunJobs':
+                if after:
+                    run(binary,directory,*args)
+                raise RuntimeError('interrupted')
+            return run(binary,directory,*args)
+        for after in (False,True):
+            with patch.object(relion_job,'_run',side_effect=missed):
+                self.assertRaisesRegex(RuntimeError,'interrupted',self.publish)
+            self.assertTrue((job/'autopick.star').exists())
+        self.assertEqual(self.publish()['job'],'External/job018')
+        self.assertEqual(len(star_table(self.pipeline,'pipeline_processes')),1)
 
     @unittest.skipUnless(shutil.which("relion_pipeliner"), "Optional native RELION job registration")
     def test_native_pipeline_and_retry_after_manual_edits(self):

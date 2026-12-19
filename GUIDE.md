@@ -87,7 +87,11 @@ Open **Trace & train** on field 1. Choose **Trace**, click both ends, drag the d
 
 **Join fragments** fits a curve to fragment interiors and checks image signal, predicted response and orientation through each gap. Gold dashes show inferred bridges. Press **H** to inspect the underlying image. Check crossings carefully. Under **Adjust joins**, increase stiffness or reduce the maximum gap for more conservative joins.
 
+Rejected paths block joins on matching images, including test images. Choose **Ignore review rejections when joining** to evaluate predictions without those exclusions in the preview and batch run. **Download reviewed** still includes your manual corrections.
+
 The score cutoff applies before joining. A chain takes its lowest fragment score. **Minimum length** in Å applies after joining and includes one nominal step. Runs freeze both settings. Lower the minimum before export if you plan to filter short traces in Inspect.
+
+Reopening a review never retrains YOLO. If the saved fit cannot be verified, the picker keeps your labels. Restore the original sample from backup or select your starting model again and choose **Fit YOLO**.
 
 ## Reuse a model on another sample
 
@@ -115,7 +119,11 @@ This output contains the positive centres used in the fit, including accepted im
 
 Full runs use one GPU by default. Open **GPU selection** in the run dialog and check the devices to use. Each GPU gets the same frozen YOLO model. They share the micrographs and write one result in source order. Interactive updates still use one device. Parallel inference helps most when image reading and CPU processing can keep up.
 
-In CryoSPARC mode the picker checks the local worker's enabled GPU slots at launch and resume. The picker does not reserve devices in the CryoSPARC scheduler. Check for competing jobs first. See [GPU setup](SERVER.md#gpu-selection).
+CryoSPARC samples use the local worker's enabled GPUs. RELION uses the GPUs visible to the picker. Check for competing jobs first. The picker does not reserve devices in the CryoSPARC scheduler. See [GPU setup](SERVER.md#gpu-selection).
+
+**Resume** checks saved hardware identities even if GPU numbers changed. Choose replacement cards if the originals are unavailable or the run predates this check. A CPU picker can continue a GPU run after confirmation. Existing picks stay in place. Changing hardware may slightly change remaining scores.
+
+Small particles require larger YOLO input grids. The picker estimates memory use and can reduce batch size and parallel image reading automatically. If memory is still tight, free resources, label fewer micrographs at once or choose a larger GPU. Keep the particle diameter accurate.
 
 ### Interpret the outputs
 
@@ -140,6 +148,8 @@ For native jobs use a writable RELION 4 or 5 project containing `default_pipelin
 3. For filaments, enable helical extraction and set the outer diameter. Leave start/end coordinates and tube cutting **off**. The list already contains individual segments with tube IDs, track lengths, angular priors and unknown polarity. Edit the trace in Live Picker to change its shape.
 
 For private runs or shared servers, download the STAR files and unpack at the project root. Use `LivePicker_…/coordinates.star` and keep its `picks` folder. Shared servers offer download only.
+
+Keep image aliases pointing to the same files through publication. If registration is interrupted, retry from the completed run. The picker can finish a matching scheduled job and will stop if the staged coordinates were edited.
 
 ## Remote host over SSH
 
@@ -192,4 +202,4 @@ To change the defaults, set these variables before starting the picker and resta
 
 Keep `~/.local/share/live-picker/` private and backed up. It stores environments, weights and samples, including images and labels. Personal logins use separate account folders. To override storage use `--root` with a private sample directory per instance and account. Only one picker should own a directory at a time.
 
-To update, replace the script and repeat the same launch command. Use `--check` in a configured environment to check imports and model availability. For managed installations and release verification see [Contributing](CONTRIBUTING.md).
+To update, replace the script and repeat the same launch command. Use `--check` in a configured environment to verify both checkpoints and run a small inference. Add `--device cuda` to test the visible default GPU. `--check-imports` only verifies imports. For managed installations and release verification see [Contributing](CONTRIBUTING.md).

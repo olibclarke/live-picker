@@ -6,7 +6,7 @@ worker death, so cleanup never depends on wall time or PID reuse. The gate
 protects directory changes only; nobody holds it during model execution.
 Use a private directory on a local filesystem, one per physical GPU.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import fcntl
 import os
 from pathlib import Path
@@ -46,7 +46,8 @@ def _live(root):
     active = None
     waiting = []
     for path in root.glob('*.ticket'):
-        with path.open('rb') as probe:
+        # Exclusive locks require write access on Linux NFS clients.
+        with path.open('r+b') as probe:
             try:
                 fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -85,14 +86,19 @@ def slot(kind='interactive', *, cancel=None, trim=False, device=None):
         raise ValueError('Invalid GPU queue class')
     root = _directory()
     # All workers of this gateway inherit the same CUDA visibility and order.
-    # Keep the default queue shared with interactive work on logical GPU 0.
-    if root is not None and device is not None:
+    # Keep the default queue for GPU 0. Bind the calling thread too, since
+    # autocast and some CUDA extensions query the current device internally.
+    binding = nullcontext()
+    if device is not None:
         import torch
         cuda_device = torch.device(device)
-        if cuda_device.type == 'cuda' and cuda_device.index:
-            root = _directory(root/f'cuda-{cuda_device.index}')
+        if cuda_device.type == 'cuda':
+            binding = torch.cuda.device(cuda_device)
+            if root is not None and cuda_device.index:
+                root = _directory(root/f'cuda-{cuda_device.index}')
     if root is None or getattr(_thread, 'active', False):
-        yield True
+        with binding:
+            yield True
         return
 
     with _gate(root):
@@ -111,21 +117,22 @@ def slot(kind='interactive', *, cancel=None, trim=False, device=None):
                     path = path.rename(root/('running-'+tag))
                     break
             time.sleep(_POLL_SECONDS)
-        _thread.active = True
-        try:
-            yield True
-        finally:
-            _thread.active = False
-            # Finish asynchronous submissions before handing off the GPU.
-            # Training scratch memory can otherwise stay cached while idle.
-            cuda = getattr(sys.modules.get('torch'), 'cuda', None)
-            if cuda is not None and cuda.is_initialized():
-                if device is None:
-                    cuda.synchronize()
-                elif cuda_device.type == 'cuda':
-                    cuda.synchronize(cuda_device)
-                if trim:
-                    cuda.empty_cache()
+        with binding:
+            _thread.active = True
+            try:
+                yield True
+            finally:
+                _thread.active = False
+                # Finish asynchronous submissions before handing off the GPU.
+                # Training scratch memory can otherwise stay cached while idle.
+                cuda = getattr(sys.modules.get('torch'), 'cuda', None)
+                if cuda is not None and cuda.is_initialized():
+                    if device is None:
+                        cuda.synchronize()
+                    elif cuda_device.type == 'cuda':
+                        cuda.synchronize(cuda_device)
+                    if trim:
+                        cuda.empty_cache()
     finally:
         with ticket, _gate(root):
             path.unlink(missing_ok=True)

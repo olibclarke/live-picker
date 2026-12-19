@@ -10,6 +10,7 @@ from unittest.mock import patch
 import gpu_scheduler
 import production_devices as gpu
 from sample_hub import Hub
+from teach_session import _YoloTask
 
 
 def row(i, name, bus):
@@ -54,6 +55,30 @@ class DeviceTests(unittest.TestCase):
         self.slots.clear()
         with self.assertRaises(ValueError):
             select()
+
+    def test_interactive_selection_and_dual_source_permissions(self):
+        self.slots.remove(2)  # first CUDA card is excluded, as is the display card
+        self.assertEqual(self.hub.interactive_device(), 'cuda:2')
+        self.slots.clear()
+        with self.assertRaisesRegex(ValueError,'No permitted GPUs'):
+            self.hub.interactive_device()
+        self.hub.sample = Obj(manifest={'bridge':'relion'})
+        self.connect.reset_mock()
+        self.assertEqual(self.hub.interactive_device(self.hub.sample.manifest),'cuda:0')
+        offered = self.hub.handle(dict(action='production_gpus'))['gpus']
+        self.assertEqual([r['id'] for r in offered],[0,1,2,3])
+        self.connect.assert_not_called()
+
+    def test_resume_uses_physical_key_and_refuses_replaced_gpu(self):
+        self.cards[:] = [gpu.Card(c.id,c.name,c.pci,uuid=f'test-{c.id}') for c in self.cards]
+        saved = [c.key for c in gpu.select('cuda',True,self.info,[0,2])]
+        self.cards[:] = [gpu.Card(i,c.name,c.pci,uuid=c.uuid)
+                         for i,c in enumerate([self.cards[2],self.cards[1],self.cards[0]])]
+        self.assertEqual([c.id for c in gpu.select('cuda',True,self.info,saved=saved)], [2,0])
+        self.cards[0]=gpu.Card(0,self.cards[0].name,self.cards[0].pci,uuid='replacement')
+        for device,keys in [('cuda',saved),('cpu',saved),('cuda',[]),('cuda',[saved[0]]*2)]:
+            with self.subTest(device=device,keys=keys), self.assertRaisesRegex(ValueError,'Resume'):
+                gpu.select(device,True,self.info,saved=keys)
 
     def test_unverified_registration_is_never_a_fallback_to_cuda_zero(self):
         for targets in ([], [self.node,self.node], [dict(hostname='other.invalid',config=self.node.config)]):
@@ -102,8 +127,28 @@ class DeviceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gpu.select('cuda',True,self.info)
 
+    def test_interactive_slot_and_current_device_follow_the_approved_gpu(self):
+        self.slots.remove(2)
+        device = self.hub.interactive_device()
+        def score(*args,**kwargs):
+            binding.return_value.__enter__.assert_called_once()
+            binding.return_value.__exit__.assert_not_called()
+            if gpu.os.environ.get('LIVE_PICKER_GPU_QUEUE'):
+                self.assertIsNone(gpu_scheduler.status()['active'])
+                self.assertEqual(gpu_scheduler.status(directory=Path(queue)/'cuda-2')['active'],'interactive')
+        worker = Obj(device=device,score=score)
+        task = _YoloTask(worker,(None,None,0,20,None),1,0,{},[],[],{})
+        for queue in ('',self.enterContext(TemporaryDirectory())):
+            with (patch.dict(gpu.os.environ,LIVE_PICKER_GPU_QUEUE=queue),
+                  patch.object(gpu.torch.cuda,'device') as binding,
+                  patch.object(gpu.torch.cuda,'is_initialized',return_value=False)):
+                task.run()
+                binding.assert_called_once_with(gpu.torch.device('cuda:2'))
+                binding.return_value.__exit__.assert_called_once()
+
     def test_separate_queues_retain_interactive_priority_on_zero(self):
-        with TemporaryDirectory() as tmp, patch.dict(gpu.os.environ,LIVE_PICKER_GPU_QUEUE=tmp):
+        with (TemporaryDirectory() as tmp, patch.dict(gpu.os.environ,LIVE_PICKER_GPU_QUEUE=tmp),
+              patch.object(gpu.torch.cuda,'device'),patch.object(gpu.torch.cuda,'is_initialized',return_value=False)):
             with gpu_scheduler.slot('production',device='cuda:1'):
                 self.assertEqual(gpu_scheduler.status(directory=Path(tmp)/'cuda-1')['active'],'production')
                 self.assertIsNone(gpu_scheduler.status()['active'])

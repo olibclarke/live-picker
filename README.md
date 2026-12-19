@@ -21,7 +21,7 @@ After **Accept 3**, the training image goes from **10 to 19 suggestions** at a f
 
 **Joining a lab server?** Sign in with CryoSPARC. If your lab also offers RELION, switch under **New sample → Data source**. Users without CryoSPARC can use a [RELION-only account](SERVER.md#relion-access) when enabled. Each account has separate samples, models and runs. See [server setup](SERVER.md) for installation.
 
-**Personal installation** requires Linux or macOS, Python 3.11 or 3.12 with `venv`, and internet access for the first setup. From the repository root, choose one command.
+**Personal installation** requires Linux or an Apple silicon Mac with native arm64 Python. Use Python 3.11 or 3.12 with `venv`, and internet access for the first setup. From the repository root, choose one command.
 
 | Data source | Command |
 | --- | --- |

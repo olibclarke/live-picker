@@ -14,6 +14,7 @@ Use a matching cryosparc-tools v5 release, NumPy, SciPy, mrcfile and Pillow.
 import argparse
 import contextlib
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
@@ -237,11 +238,52 @@ def same_exposure(row, ds, i):
         raise ValueError(f"Aligned image changed or mismatched for UID {row['uid']}")
 
 
+def _completed(src):
+    """Identify the completed job run without any per-image filesystem access."""
+    model = getattr(src.job, "model", None)
+    status = getattr(src.job, "status", None) or getattr(model, "status", None)
+    if status != "completed":
+        if status in ("killed", "failed", "aborted", "stopped", "kill_requested"):
+            raise InterruptedError(f"CryoSPARC job {src.job.uid} is {status}")
+        raise ValueError(f"Choose a completed source. Status of {src.endpoint} is {status or 'unknown'}.")
+    revision = {}
+    count = getattr(model, "completed_count", None)
+    if type(count) is int:
+        revision["completed_count"] = count
+    stamp = getattr(model, "completed_at", None)
+    if isinstance(stamp, datetime):
+        if stamp.tzinfo is not None:
+            stamp = stamp.astimezone(timezone.utc)
+        stamp = stamp.isoformat()
+    if isinstance(stamp, str) and stamp:
+        revision["completed_at"] = stamp
+    return revision
+
+
+def _revisions(raw, denoised):
+    revisions = {}
+    for parent in (raw, denoised):
+        if parent is not None and (revision := _completed(parent)):
+            revisions[parent.endpoint] = revision
+    return revisions
+
+
 def check_extent(native, denoised):
     pix = denoised["native_psize_A"]
     fov = np.asarray(native["native_shape"])*native["native_psize_A"]
     if not np.allclose(np.asarray(denoised["native_shape"])*pix, fov, rtol=0, atol=pix*1.001):
         raise ValueError("Denoised and native fields of view disagree. Padded images are unsupported.")
+
+
+def _check_denoised(item, ds, index, *, require_snapshot=True):
+    expected = item.get("denoised_input")
+    if expected is None and require_snapshot:
+        raise ValueError("This older run did not record its denoised source images. Start a new run.")
+    info = geometry(ds,index,DENOISED)
+    check_extent(item,info)
+    if expected is not None and expected != info:
+        raise ValueError(f"Denoised image changed for UID {item['uid']}. Start a new run.")
+    return info
 
 
 @contextlib.contextmanager
@@ -609,6 +651,10 @@ def _exposure_info(raw, extras, key, i):
         if key not in extra.rows:
             raise ValueError(f"{extra.endpoint} missing requested exposure UID {key}")
         same_exposure(item, extra.data, extra.rows[key])
+    if (denoised := extras.get("denoised")) is not None:
+        # The "denoised" field is reserved for the optional local .npy copy.
+        item["denoised_input"] = geometry(denoised.data,denoised.rows[key],DENOISED)
+        check_extent(item,item["denoised_input"])
     return item
 
 
@@ -623,10 +669,13 @@ def _defocus_pair(df1, df2):
 
 
 def _source_defocus(raw, items):
-    """Use one complete pair per aligned UID, preferring the main exposure output."""
+    """Match the exposure metadata used for export when available."""
     result = {}
-    sources = (raw,) if raw.denoised is None or raw.denoised is raw else (raw,raw.denoised)
+    parent = inspector_parent(raw)
+    sources = (parent,) if parent else (raw,raw.denoised)
     for src in sources:
+        if src is None:
+            continue
         if len(result) == len(items):
             break
         if not {"ctf/df1_A", "ctf/df2_A"} <= columns(src.data):
@@ -688,9 +737,6 @@ def _gallery_rows(raw, extras, rows, data, args):
                 if (item["native_shape"]!=first["native_shape"] or
                         not math.isclose(item["native_psize_A"],first["native_psize_A"],rel_tol=1e-6)):
                     continue
-                d = extras.get("denoised")
-                if d is not None:
-                    check_extent(item,geometry(d.data,d.rows[key],DENOISED))
                 if args.masks:
                     mask = extras["mask"]
                     _mask_plan(mask,mask.rows[key],args.mask_classes,True)
@@ -735,9 +781,6 @@ def review_plan(raw, extras, items, args):
     for item in items:
         if item["native_shape"]!=[h,w] or not math.isclose(item["native_psize_A"],pixel,rel_tol=1e-6):
             raise ValueError("Choose micrographs with common dimensions and pixel size.")
-        if "denoised" in extras:
-            d = extras["denoised"]
-            check_extent(item,geometry(d.data,d.rows[item["uid"]],DENOISED))
     span = positive(args.diameter,"diameter in Å")/pixel
     if not 8<=span<min(h,w)/2:
         raise ValueError(f"At {pixel:g} Å/px use a particle diameter from {8*pixel:g} to under {min(h,w)*pixel/2:g} Å.")
@@ -766,6 +809,8 @@ def review_plan(raw, extras, items, args):
         warnings.append("All images are training fields. Reserve a test image to check generalization.")
     if parent is None:
         warnings.append("Missing CTF or microscope metadata. Use a Patch CTF output as the main job for Inspect Particle Picks.")
+    elif parent.endpoint!=raw.endpoint:
+        warnings.append(f"Using CTF and microscope metadata from {parent.endpoint}. The aligned source lacks a complete set.")
     if len(workspaces)>1:
         warnings.append("This job is linked to multiple workspaces. Choose the destination when publishing.")
     return dict(mode='filament' if filament else 'particle',spacing_A=args.spacing_A if filament else None,
@@ -841,6 +886,7 @@ def prepare(project, args):
                 and np.array_equal(raw.data[RAW+"/idx"],raw.data[DENOISED+"/idx"])):
             extras["denoised"] = raw
     endpoints = {k: v.endpoint for k,v in extras.items()}
+    revisions = _revisions(raw,extras.get("denoised"))
     rows = list(raw.rows.items())[args.offset:]
     if not rows:
         raise ValueError(f"No exposures in requested range for {args.project}/{raw.endpoint}. "
@@ -903,6 +949,8 @@ def prepare(project, args):
     manifest = dict(version=1, project=args.project, job=raw.job.uid, group=raw.group,
                     sources=endpoints, bin=factor, diameter_A=args.diameter,
                     refined_centres=args.refine_centres, images=items)
+    if revisions:
+        manifest["source_revisions"] = revisions
     if review is not None:
         manifest["review"] = review
     return manifest, extras
@@ -923,7 +971,7 @@ def _gallery(project, manifest, extras, override):
         rows.append(row)
         native = {k:item[k] for k in ("uid","source_index","file","idx","shape","psize_A",
                                       "native_shape","native_psize_A")}
-        info = geometry(denoised.data,denoised.rows[key],DENOISED) if denoised else native
+        info = item["denoised_input"] if denoised else native
         planes.append((info,native))
 
     use_denoised = denoised is not None
@@ -950,13 +998,6 @@ def open_source(project, job, *, bin=None, diameter=None, denoised=None, instanc
     manifest, extras = prepare(cs_project, options)
     if probe:
         src = reload_source(cs_project,manifest)
-        for parent in (src,src.denoised):
-            if parent is not None and getattr(parent.job,'status','completed')!='completed':
-                raise ValueError(f"Choose a completed source. {parent.endpoint} is {parent.job.status}.")
-        if src.denoised:
-            d=src.denoised
-            for row in manifest["images"]:
-                check_extent(row,geometry(d.data,d.rows[row["uid"]],DENOISED))
         return manifest,inspector_parent(src) is not None
     override = Path(project_dir) if project_dir else None
     def read(index):
@@ -965,7 +1006,7 @@ def open_source(project, job, *, bin=None, diameter=None, denoised=None, instanc
         if denoised:
             d = extras["denoised"]
             with _source_lock:
-                info = geometry(d.data, d.rows[item["uid"]], DENOISED)
+                info = _check_denoised(item,d.data,d.rows[item["uid"]])
         return load_plane(cs_project, info, item, manifest["bin"], override, bool(denoised))
     return manifest, read
 
@@ -999,7 +1040,7 @@ def export(project, args, *, progress=None):
             for kind, extra in extras.items():
                 i = extra.rows[key]
                 if kind == "denoised":
-                    plane = load_plane(project, geometry(extra.data,i,DENOISED), info, factor, args.project_dir, True)
+                    plane = load_plane(project, info["denoised_input"], info, factor, args.project_dir, True)
                 else:
                     if review and review["mask_automatic"] and idx>=args.training:
                         continue
@@ -1163,9 +1204,14 @@ def read_picks(path, images, *, complete=False, with_scores=False):
                 ids.append(np.full(len(points), rows[key], dtype=np.intp))
         if complete and seen != set(rows):
             raise ValueError("Incomplete JSONL. Include one record per micrograph, even when xy is empty.")
-        if not ids:
+        if ids:
+            indices, coords = np.concatenate(ids), np.concatenate(xy)
+        elif complete and seen:
+            # A monitored run has already allocated a job. Publish its typed
+            # empty output only after validating every image and score column.
+            indices, coords = np.empty(0,np.intp), np.empty((0,2),np.float32)
+        else:
             raise ValueError("No picks supplied")
-        indices, coords = np.concatenate(ids), np.concatenate(xy)
     else:
         obj = json.loads(read_json(path))
         picks = obj["picks"]
@@ -1186,7 +1232,7 @@ def read_picks(path, images, *, complete=False, with_scores=False):
         coords = np.fromiter(map(pair,picks), dtype=np.dtype((np.float64,2)), count=len(picks))
     coords = _pick_coordinates(indices, coords)
     if with_scores:
-        result = {k:np.concatenate(v) for k,v in stats.items()}
+        result = {k:np.concatenate(v) if v else _score_vector([],k) for k,v in stats.items()}
         if segments:
             result["filament"] = segments
             result["filament_axes"] = filament_axes
@@ -1211,6 +1257,7 @@ def _pick_coordinates(indices, coords):
 
 def location_columns(src, items, rows, xy):
     """Form all location columns from the reloaded native exposure metadata."""
+    src = inspector_parent(src) or src
     d = src.data
     index = np.array([src.rows[f["uid"]] for f in items], dtype=np.intp)[rows]
     paths = np.asarray([f["file"] for f in items], dtype=object)
@@ -1234,22 +1281,43 @@ def _check_exposures(src, images):
         same_exposure(item, src.data, src.rows[key])
 
 
-def reload_source(project, manifest, *, review_ctf=False):
-    optional = [] if review_ctf else ["ctf","mscope_params"]
-    src = source(project, manifest["job"]+":"+manifest["group"], "exposure", [RAW],
-                 optional, review_ctf=review_ctf)
+def _check_revisions(src,manifest):
+    revisions = _revisions(src,src.denoised)
+    for endpoint,revision in manifest.get("source_revisions",{}).items():
+        if revisions.get(endpoint)!=revision:
+            raise ValueError(f"Source {endpoint} changed since this run was prepared. Start a new run.")
+
+
+def _validate_snapshot(src, manifest, *, labels_only=False):
+    _check_revisions(src,manifest)
     _check_exposures(src, manifest["images"])
-    src.denoised = None
-    endpoint = manifest.get("sources",{}).get("denoised")
-    # Display-only metadata is identical for two slots in the same output.
-    if endpoint and not (review_ctf and endpoint == src.endpoint):
-        d = source(project, endpoint, "exposure", [RAW,DENOISED], optional, review_ctf=review_ctf)
+    d = src.denoised
+    if d is not None:
         for item in manifest["images"]:
             key = item["uid"]
             if key not in d.rows:
                 raise ValueError(f"Denoised input missing exposure UID {key}")
             same_exposure(item, d.data, d.rows[key])
-        src.denoised = d
+            # Legacy training labels are already on the aligned native grid.
+            # Inference and delayed publication must prove which plane was used.
+            _check_denoised(item,d.data,d.rows[key],require_snapshot=not labels_only)
+
+
+def reload_source(project, manifest, *, review_ctf=False, labels_only=False):
+    optional = [] if review_ctf else ["ctf","mscope_params"]
+    aligned = manifest["job"]+":"+manifest["group"]
+    endpoint = manifest.get("sources",{}).get("denoised")
+    paired = endpoint == aligned and not review_ctf
+    src = source(project, aligned, "exposure", [RAW,DENOISED] if paired else [RAW],
+                 optional, review_ctf=review_ctf)
+    src.denoised = src if paired else None
+    if endpoint and endpoint!=aligned:
+        # No need to load a potentially broken, stale CTF passthrough when
+        # the aligned job already has all the optics needed by Inspect.
+        fallback = inspector_parent(src) is None
+        src.denoised = source(project, endpoint, "exposure", [RAW,DENOISED],
+                              optional if fallback else [], review_ctf=review_ctf and fallback)
+    _validate_snapshot(src,manifest,labels_only=labels_only or review_ctf)
     return src
 
 
@@ -1292,8 +1360,8 @@ def verify_output(project, job_id, particle_ids, values, *, name="particles"):
 
 
 def inspector_parent(src):
-    """Prefer denoised views when their source also carries the original CTF and optical metadata."""
-    for parent in (src.denoised,src):
+    """The selected aligned job owns CTF and optics, including after CTF reprocessing."""
+    for parent in (src,src.denoised):
         if parent is None:
             continue
         spec = parent.job.outputs[parent.group]
@@ -1306,26 +1374,47 @@ def save_exposures(job, src, items):
     parent = inspector_parent(src)
     if parent is None:
         return
-    order = np.asarray([parent.rows[item["uid"]] for item in items],dtype=np.intp)
-    fields = ["uid"]+[f for f in parent.data.fields() if f.startswith(RAW+"/")]
-    data = parent.data.take(order).filter_fields(fields,copy=True)
+    # Where the denoiser is a separate job, publish its selected image slot
+    # explicitly. This preserves the Inspect view without inheriting stale CTF.
+    d = src.denoised
+    separate = d is not None and d.endpoint!=parent.endpoint
+    planes = d if separate else parent
+    order = np.asarray([planes.rows[item["uid"]] for item in items],dtype=np.intp)
+    fields = ["uid"]+[f for f in planes.data.fields() if f.startswith(RAW+"/")
+                      or (separate and f.startswith(DENOISED+"/"))]
+    data = planes.data.take(order).filter_fields(fields,copy=True)
+    if separate:
+        raw_order = np.asarray([parent.rows[item["uid"]] for item in items],dtype=np.intp)
+        for key in fields:
+            if key.startswith(RAW+"/"):
+                data[key][:] = np.asarray(parent.data[key])[raw_order]
     if [str(int(uid)) for uid in data["uid"]] != [r["uid"] for r in items]:
         raise ValueError("Exposure order mismatch")
     job.save_output("micrographs",data)
     job.log(f"Saved {len(items):,} matched micrographs with metadata from {parent.endpoint}.")
 
 
-def verify_exposures(project, job_id, items, denoised=False):
+def verify_exposures(project, job_id, items, src):
     controller = project.find_job(job_id)
-    keys = [RAW,"ctf","mscope_params"]+([DENOISED] if denoised else [])
+    parent = inspector_parent(src)
+    keys = [RAW,"ctf","mscope_params"]+([DENOISED] if src.denoised else [])
     ds = controller.load_output("micrographs",slots=keys)
     rows = {str(int(v)):i for i,v in enumerate(ds["uid"])}
     if len(rows)!=len(items) or len(ds["uid"])!=len(items) or set(rows)!={r["uid"] for r in items}:
         raise RuntimeError(f"{job_id} exposure UID read-back failed")
     for row in items:
         same_exposure(row,ds,rows[row["uid"]])
-    if not set(keys)<={k.split("/")[0] for k in columns(ds)}:
+        if src.denoised:
+            _check_denoised(row,ds,rows[row["uid"]])
+    actual_fields = columns(ds)
+    if not set(keys)<={k.split("/")[0] for k in actual_fields}:
         raise RuntimeError(f"{job_id} lost exposure metadata")
+    index = np.asarray([parent.rows[str(int(key))] for key in ds["uid"]],dtype=np.intp)
+    for key in columns(parent.data):
+        if key.startswith(("ctf/","mscope_params/")):
+            expected = np.asarray(parent.data[key])[index]
+            if key not in actual_fields or not np.array_equal(ds[key],expected,equal_nan=expected.dtype.kind=="f"):
+                raise RuntimeError(f"{job_id} exposure read-back failed for {key}")
 
 
 def _score_vector(values, column):
@@ -1404,6 +1493,8 @@ def apply_filament_defocus(project, parent, values):
     d = parent.data
     # JSONL has a single contiguous group of segments per exposure.
     uids = values["location/micrograph_uid"]
+    if not len(uids):
+        return
     edges = np.r_[0, np.flatnonzero(uids[1:]!=uids[:-1])+1, len(uids)]
     for begin,end in zip(edges,edges[1:]):
         i = parent.rows[str(int(uids[begin]))]
@@ -1632,13 +1723,10 @@ def _training_source(project, src, labels):
     """Reuse already reloaded metadata for a batch on the same exposure group."""
     manifest = labels.manifest
     if (manifest["job"]+":"+manifest["group"] == src.endpoint and
-            (not labels.segments or manifest.get("sources",{}).get("denoised") ==
-             getattr(src.denoised,"endpoint",None))):
-        _check_exposures(src, manifest["images"])
-        if labels.segments and src.denoised:
-            _check_exposures(src.denoised, manifest["images"])
+            manifest.get("sources",{}).get("denoised") == getattr(src.denoised,"endpoint",None)):
+        _validate_snapshot(src,manifest,labels_only=True)
         return src
-    return reload_source(project,manifest)
+    return reload_source(project,manifest,labels_only=True)
 
 
 def _filament_values(project, src, items, rows, segments, values, *, scored):
@@ -1702,6 +1790,7 @@ class ExternalRun:
             status = getattr(getattr(controller, "model", None), "status", None) or getattr(controller,"status","")
             if status in ("killed", "failed", "aborted", "stopped", "kill_requested"):
                 raise InterruptedError(f"CryoSPARC job {controller.uid} is {status}")
+        _check_revisions(self.src,self.manifest)
 
     def progress(self, done, total, picks, elapsed_seconds):
         """Call from the coordinator. Throttle controller requests independently of checkpoints."""
@@ -1764,7 +1853,7 @@ class ExternalRun:
                     raise ValueError("Filament score mapping differs from the frozen run")
                 _filament_values(self.project,self.src,items,rows,stats["filament"],values,scored=True)
                 for key in ("pick_stats/ncc_score","pick_stats/power"):
-                    if np.ptp(values[key])==0:
+                    if len(rows) and np.ptp(values[key])==0:
                         job.log(f"All traces have the same {key}. Inspect may hide them with strict thresholds.")
             elif self.overlap:
                 values["pick_stats/power"] = (1+99*stats["overlap"].astype(np.float64)).astype(np.float32)
@@ -1786,7 +1875,11 @@ class ExternalRun:
         save_exposures(job,self.src,items)
         job.save_output("particles",output)
         self.saved = particle_ids, values
-        job.log(f"Saved {len(rows):,} particle locations. No extraction requested.")
+        if len(rows):
+            job.log(f"Saved {len(rows):,} particle locations. No extraction requested.")
+        else:
+            job.log("No detections passed the filters. Saved an empty particles output. "
+                    "Start a new run with a lower cutoff or less restrictive filters.")
         if labels is not None:
             job.save_output("training_picks",extra)
             self.training_saved = ids, trained
@@ -1853,7 +1946,10 @@ def external(project, workspace, src, manifest, title,scored=False,overlap=False
                        slots=["location"]+(["filament","ctf"] if filament else []))
     if parent is not None:
         passthrough = "micrographs" if parent.endpoint==src.endpoint else "denoised"
-        job.add_output(type="exposure",name="micrographs",passthrough=passthrough,slots=[RAW])
+        exported_slots = [RAW]
+        if src.denoised and d.endpoint!=parent.endpoint:
+            exported_slots.append({"name":DENOISED, "dtype":dtype})
+        job.add_output(type="exposure",name="micrographs",passthrough=passthrough,slots=exported_slots)
     run = ExternalRun(project, job, src, manifest)
     run.labels = labels
     run.scored,run.overlap,run.weighted = scored,overlap,weighted
@@ -1881,7 +1977,7 @@ def external(project, workspace, src, manifest, title,scored=False,overlap=False
     if labels is not None:
         verify_output(project, job.uid, *run.training_saved, name="training_picks")
     if parent is not None:
-        verify_exposures(project,job.uid,manifest["images"],parent is src.denoised)
+        verify_exposures(project,job.uid,manifest["images"],run.src)
     print(f"Verified {manifest['project']}/{job.uid}:particles", flush=True)
 
 

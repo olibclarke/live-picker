@@ -58,6 +58,15 @@ class RelionHubTests(unittest.TestCase):
         self.assertFalse(hub.status()['sample']['source_available'])
         self.assertRaises(ValueError,hub.relion_source,hub.sample,self.data.job,62,None)
 
+    def test_insufficient_memory_stops_before_loading_review_images(self):
+        with (patch('teach_yolo._host_free',return_value=64*2**20),
+              patch('sample_hub.open_sample') as load):
+            self.hub.handle(dict(self.settings,action='prepare'))
+            self.hub.jobs.submit(lambda: None).result(timeout=20)
+            self.assertIn('host memory',self.hub.error)
+            load.assert_not_called()
+        self.assertFalse((self.hub.root/'trial').exists())
+
     @patch('cs_bridge.client',side_effect=AssertionError('RELION must not contact CryoSPARC'))
     def test_gallery_to_full_star(self,client):
         hub=self.hub
@@ -75,7 +84,7 @@ class RelionHubTests(unittest.TestCase):
         def snapshot(_,directory,**kwargs):
             (directory/'model.npz').write_bytes(b'fixture')
             return dict(preview,identity=hub.sample.identity[1],psize_A=hub.sample.psize,
-                        fields=1,positives=1,negatives=0,strokes=0)
+                        diameter_px=preview['diameter']/hub.sample.psize,fields=1,positives=1,negatives=0,strokes=0)
 
         launch=dict(sample='trial',job=self.data.job,encoder='yolo',name='run',threshold=.1,**preview)
         self.assertEqual(hub.handle(dict(launch,action='probe_run'))['count'],5)

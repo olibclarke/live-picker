@@ -192,6 +192,77 @@ def geometry(shape,diameter):
     return (h,w),(w/shape[1],h/shape[0])
 
 
+def _host_free():
+    """Available host RAM, including the common Linux container limit."""
+    try:
+        import psutil  # installed with Ultralytics
+        free = int(psutil.virtual_memory().available)
+    except (ImportError,OSError,RuntimeError):
+        try:
+            free = os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+        except (ValueError,OSError):
+            free = None
+    try:
+        root = Path('/sys/fs/cgroup')
+        limit = int((root/'memory.max').read_text())
+        used = int((root/'memory.current').read_text())
+        # File pages cached while reading micrographs are reclaimable.
+        try:
+            stats = dict(line.split() for line in (root/'memory.stat').read_text().splitlines())
+            used -= int(stats.get('inactive_file',0))
+        except (ValueError,OSError):
+            pass
+        left = max(0,limit-used)
+        free = min(free,left) if free is not None else left
+    except (ValueError,OSError):
+        pass
+    return free
+
+
+def _cuda_free(device):
+    # The local caching allocator can reuse its own idle blocks. Other
+    # processes' allocations have already been subtracted by mem_get_info.
+    free,_ = torch.cuda.mem_get_info(device)
+    return free + max(0,torch.cuda.memory_reserved(device)-torch.cuda.memory_allocated(device))
+
+
+def grid_bytes(shapes, *, training):
+    """Estimate peak network-side memory before allocating any resized field."""
+    sizes = [math.prod(shape) for shape in shapes]
+    # Float32 bands plus optional region mask per training field. During
+    # normalization, a single field also needs the 6-channel moment filters
+    # and their temporaries. Small grids may be concatenated for fast crops.
+    resident = 16*sum(sizes)
+    peak = resident + 84*max(sizes)
+    if training and max(sizes)<=1024**2:
+        peak = max(peak,2*resident)
+    return peak + (768 if training else 512)*1024**2  # activations and workspace
+
+
+def check_memory(required,free,kind):
+    if free is not None and required > .9*free:
+        raise ValueError(f'YOLO needs about {required/2**30:.1f} GiB of {kind} memory '
+                         f'({free/2**30:.1f} GiB available). Check the diameter and pixel size, '
+                         'use fewer labelled fields or free memory before retrying.')
+
+
+def check_grid(shapes,device,*,training):
+    """Check the actual detector grid, preserving the training and scoring scale."""
+    sizes = [math.prod(shape) for shape in shapes]
+    if max(sizes)*6 >= 2**31:
+        raise ValueError('YOLO grid too large for the six-channel image filters. '
+                         'Check the diameter and pixel size or use smaller micrographs.')
+    needed = grid_bytes(shapes,training=training)
+    # CPU copies of the resize, mask and resampling workspace.
+    host = 8*sum(sizes) + 8*max(sizes)
+    device = torch.device(device)
+    if device.type=='cuda':
+        check_memory(needed,_cuda_free(device),'GPU')
+    else:
+        host += needed
+    check_memory(host,_host_free(),'host')
+
+
 def _resized(a,shape):
     _check_image(a)
     if a.shape==shape:return a
@@ -499,8 +570,13 @@ def _junk_interiors(train,labels,brush,masks):
 def native_bf16(device):
     """CUDA tensor allocation may be emulated on cards without BF16 convolutions."""
     device = torch.device(device)
-    return (device.type == 'cuda' and torch.cuda.get_device_capability(device)[0] >= 8
-            and torch.cuda.is_bf16_supported())
+    if device.type!='cuda' or torch.cuda.get_device_capability(device)[0]<8:
+        return False
+    # PyTorch checks the calling thread's current GPU for BF16 support.
+    if device.index is None:
+        return torch.cuda.is_bf16_supported()
+    with torch.cuda.device(device):
+        return torch.cuda.is_bf16_supported()
 
 
 def _train(train,labels,brush,device,weights,seed,steps,*,pretrained=True,junk=None,initial=None,light=False,bands=None,cancel=None):
@@ -1065,6 +1141,7 @@ class YoloEngine:
             loss=None
             junk_pixels=junk_fields=0
             if positives:
+                check_grid([geometry(images[k].shape,diameter)[0] for k in keys],self.device,training=True)
                 if incremental:
                     resized,options['bands']=self._frames.prepare(images,identities,self.device)
                 prepared=_prepare(images,marks,strokes,diameter,**({'resized':resized} if incremental else {}))
@@ -1121,6 +1198,7 @@ class YoloEngine:
                    ranking_available=can_rank,ranking=ranker.active if ranker else '',
                    ranking_id=key if ranker else None)
         ready=perf_counter()
+        check_grid([geometry(images[field].shape,diameter)[0]],self.device,training=False)
         results=predict(net,images[field],diameter)
         if ranker:
             # NMS returns descending confidence. Keep original indices stable

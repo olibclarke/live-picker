@@ -312,6 +312,85 @@ class ConnectedTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.hub.handle(dict(request,name="second"))
 
+    def test_one_ctf_authority_with_a_reordered_denoiser(self):
+        self.raw.update({"ctf/df1_A":np.array([12000.,13000.]),"ctf/df2_A":np.array([12400.,13400.])})
+        self.paired.update({"ctf/exp_group_id":np.array([41,42]),"ctf/df1_A":np.array([22000.,23000.]),
+                            "ctf/df2_A":np.array([22400.,23400.])})
+        self.paired = self.paired.take([1,0])
+        self.jobs['J3'].load_output = lambda name,slots:self.paired
+        manifest,_ = cs.open_source("P1","J2",bin=2,denoised="J3")
+        path = self.root/"picks.jsonl"
+        path.write_text("".join(json.dumps(dict(uid=row["uid"],xy=[[.1,.5]],scores=[.8]))+"\n"
+                                for row in manifest["images"]))
+        for fallback in (False,True):
+            if fallback:
+                self.jobs['J2'].outputs["exposures"].results.pop()  # No microscope parameters
+            parent = self.paired.take([1,0]) if fallback else self.raw
+            endpoint = "J3:exposures" if fallback else "J2:exposures"
+            src = cs.reload_source(self.project,manifest)
+            self.assertEqual(cs.inspector_parent(src).endpoint,endpoint)
+            pairs = cs._source_defocus(src,manifest["images"])
+            self.assertEqual([pairs[row["uid"]]["df1_A"] for row in manifest["images"]],
+                             parent["ctf/df1_A"].tolist())
+            controller = self.output()
+            def save(name,rows):
+                if name=="micrographs":
+                    data = Data(parent)
+                    data.update(rows)
+                    self.saved[name] = data.take([1,0])
+                else:
+                    self.saved[name] = rows
+            controller.save_output.side_effect = save
+            labels = dict(manifest=manifest,rows=[1],xy=[[.5,.2]])
+            with cs.live_run("P1","W4",manifest,scored=True,training=labels) as run:
+                run.progress(2,2,2,1.)
+                run.finish(path,80.)
+            call = next(c for c in controller.add_output.call_args_list if c.kwargs["name"]=="micrographs")
+            self.assertEqual(call.kwargs["passthrough"],"denoised" if fallback else "micrographs")
+            groups = parent["ctf/exp_group_id"]
+            np.testing.assert_array_equal(self.saved["particles"]["location/exp_group_id"],groups)
+            np.testing.assert_array_equal(self.saved["training_picks"]["location/exp_group_id"],groups[1:])
+            np.testing.assert_array_equal(self.saved["micrographs"][cs.DENOISED+"/idx"],[1,0])
+            self.saved["micrographs"]["ctf/df1_A"][0] += 1
+            with self.assertRaisesRegex(RuntimeError,"ctf/df1_A"):
+                cs.verify_exposures(self.project,"J100",manifest["images"],src)
+
+    def test_resume_checks_changed_denoised_plane_before_read(self):
+        request,_ = self.preview("denoised")
+        self.hub.handle(request)
+        self.wait()
+        self.hub.update(self.root/"new/runs/run",status="paused")
+        self.planes.reset_mock()
+        self.paired[cs.DENOISED+"/idx"] = [1,0]
+        self.hub.handle(dict(action="resume",sample="new",name="run"))
+        self.hub.jobs.submit(lambda:None).result(timeout=15)
+        self.assertIn("source changed",self.hub.error)
+        (self.root/"new/runs/run/manifest.json").unlink()
+        self.hub.handle(dict(action="resume",sample="new",name="run"))
+        self.hub.jobs.submit(lambda:None).result(timeout=15)
+        self.assertIn("manifest is missing",self.hub.error)
+        self.planes.assert_not_called()
+        self.project.create_external_job.assert_not_called()
+
+    def test_empty_run_is_terminal_with_no_inspect_or_second_job(self):
+        request,_ = self.preview("raw")
+        self.output()
+        for linked in (True,False):
+            name = "linked" if linked else "private"
+            with patch("teach_production.load",return_value=lambda image,threshold:[]):
+                self.hub.handle(dict(request,name=name,workspace="W4" if linked else None,confirm=True))
+                self.hub.jobs.submit(lambda:None).result(timeout=15)
+            self.assertIsNone(self.hub.error)
+            self.assertIn("no detections",self.hub.result)
+            r = self.hub.runs[name]
+            self.assertEqual((r["status"],r["done"],r["picks"]),("completed",2,0))
+            self.assertFalse(r["can_inspect"])
+            self.assertEqual(r["published"],"J100" if linked else None)
+            for action in ("resume","publish","inspect"):
+                with self.assertRaises(ValueError):
+                    self.hub.handle(dict(action=action,name=name,sample="new",workspace="W4",confirm=True))
+            self.project.create_external_job.assert_called_once()
+
     def output(self):
         result = Mock(uid="J100",status="completed",outputs={})
         result.model.status = "completed"
@@ -476,6 +555,60 @@ class ConnectedTests(unittest.TestCase):
                      "location/micrograph_psize_A":[1.,1.]}
         expected = [100*.05/1.05,100*.45/1.45]
         np.testing.assert_allclose(cs.density_power(locations,100,[.9,.1]),expected,rtol=1.e-6)
+
+
+class SampleIsolationTests(unittest.TestCase):
+    def setUp(self):
+        self.folder=Path(self.enterContext(TemporaryDirectory()))
+        self.hub=Hub(self.folder)
+        self.addCleanup(self.hub.jobs.shutdown)
+
+    def test_bad_active_pointer_keeps_sample_picker_available(self):
+        from sample_app import reopen_last
+        ptr=self.folder/'.active'
+        for value in ('"missing"', '{', '[]'):
+            with self.subTest(pointer=value):
+                ptr.write_text(value)
+                reopen_last(self.hub)
+                self.assertIsNone(self.hub.sample)
+                self.assertIn('reopen',self.hub.status()['error'])
+                self.assertEqual(ptr.read_text(),value)
+
+    def get(self,path):
+        import io
+        from concurrent.futures import ThreadPoolExecutor
+        from sample_app import SampleHandler
+        with ThreadPoolExecutor(1) as pool:
+            server=SimpleNamespace(hub=self.hub,pool=pool)
+            handler=Mock(path=path,server=server,wfile=io.BytesIO())
+            SampleHandler.do_GET(handler)
+            return handler
+
+    def test_download_is_bound_to_a_completed_run_in_the_open_sample(self):
+        directory=self.folder/'second'
+        path=directory/'runs'/'yolo-1'/'picks.jsonl'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'{"uid":"second"}\n')
+        self.hub.sample=SimpleNamespace(real=directory)
+        self.hub.runs={'yolo-1':dict(status='completed')}
+        for suffix in ('','&sample=first','&sample=second&sample=first'):
+            result=self.get('/api/download?name=yolo-1'+suffix)
+            self.assertEqual(result.send.call_args.kwargs['status'],400)
+            self.assertFalse(result.wfile.getvalue())
+        self.assertEqual(self.get('/api/download?name=yolo-1&sample=second').wfile.getvalue(),path.read_bytes())
+
+    def test_filament_reads_bind_to_review_and_exports_to_revision(self):
+        f=SimpleNamespace(identity='abc',version=8,config={'sample':'second'},folder=self.folder,
+                          export=lambda: {'value':8},state=lambda: {'sample':'second'})
+        (self.folder/'1.jpg').write_bytes(b'example')
+        self.hub.sample=SimpleNamespace(encoder='filament',session=f)
+        for path in ('/api/filaments?sample=first','/api/filaments?review=old',
+                     '/filaments/image/1.jpg','/filaments/image/1.jpg?review=old',
+                     '/api/filaments/export?review=abc&version=7'):
+            self.assertEqual(self.get(path).send.call_args.kwargs['status'],400)
+        self.get('/filaments/image/1.jpg?review=abc').send.assert_called_once_with(b'example','image/jpeg')
+        result=self.get('/api/filaments/export?review=abc&version=8')
+        self.assertEqual(json.loads(result.wfile.getvalue()),{'value':8})
 
 
 if __name__=="__main__":

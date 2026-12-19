@@ -156,6 +156,8 @@ class JointEngine:
                 while len(self._models) > 4:
                     self._models.popitem(last=False)
         ready = perf_counter()
+        _,scale = joint._geometry(self.diameters)
+        y.check_grid([joint.grid_shape(images[field].shape,scale)],self.device,training=False)
         all_rows = joint.predict(net, images[field], self.diameters, gap_species=revision.represented)
         picks = [dict(x=float(x), y=float(v), score=float(score), species=k, score_gap=float(gap))
                  for k, rows in enumerate(all_rows) if k in revision.represented

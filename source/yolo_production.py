@@ -280,6 +280,41 @@ def validate_score_gap_power(value, model, min_score_gap=None):
     return True
 
 
+def memory_plan(meta, items, devices, batch_size, readers):
+    """Bound host staging independently of device count and input file size."""
+    import teach_yolo as y
+    item = items[0]
+    shape = item['shape']
+    if meta.get('species'):
+        import species_joint
+        _,scale = species_joint._geometry([s['diameter_A']/meta['psize_A'] for s in meta['species']])
+        grid = species_joint.grid_shape(shape,scale)
+    else:
+        grid,_ = y.geometry(shape,meta['diameter_px'])
+    for device in devices or ['cpu']:
+        y.check_grid([grid],device,training=False)
+    # The reader may hold a full native MRC and a resampling buffer. Current
+    # and upcoming batches can each retain a binned and a resized plane.
+    host = y._host_free()
+    workspace = 0 if devices else y.grid_bytes([grid],training=False)
+    scratch = 8 * max(math.prod(item['native_shape']),math.prod(grid))
+    plane = 4 * (math.prod(shape)+math.prod(grid))
+    count = max(1,len(devices))
+    batch_size = max(count,batch_size)
+    def estimate(prefetch):
+        fields = min(len(items),batch_size*(2 if prefetch else 1))
+        return workspace + min(fields,readers)*scratch + fields*plane
+    if host is None or estimate(True) <= .8*host:
+        return batch_size,readers,True
+    # Keep all selected GPUs, grid dimensions and pick order. Under memory
+    # pressure give up parallel I/O first and then disable read-ahead.
+    readers = 1
+    batch_size = count
+    prefetch = estimate(True) <= .8*host
+    y.check_memory(estimate(prefetch),host,'host')
+    return batch_size,readers,prefetch
+
+
 def load(folder, meta, device, *, min_score_gap=None, score_gap_power=False):
     """Restore only numeric tensors from the snapshot, using the known detector architecture."""
     import teach_yolo

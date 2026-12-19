@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import io
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -155,3 +156,78 @@ class FilamentReuseTests(unittest.TestCase):
         (self.s.fit.cache/self.fit['key']/'weights.npz').write_bytes(b'damaged')
         self.assertRaisesRegex(ValueError,'changed',self.save,'Damaged')
         self.assertRaisesRegex(ValueError,'changed',self.freeze)
+
+    def test_reopen_lost_prediction_cache_restores_review_without_training(self):
+        before = self.s.export()
+        cache = self.s.fit.cache/self.fit['key']
+        result = cache/'result.json'
+        data = result.read_bytes()
+        weights = self.s.fitted_weights()
+        journal = json.loads(self.s.journal.read_text())
+        saved = journal['history'][journal['cursor']]
+        self.assertEqual(saved['weights_sha256'],self.s.model['weights_sha256'])
+        self.assertTrue(saved['result_sha256'])
+        torch.set_num_threads(1)
+        with patch.object(yolo,'train',side_effect=AssertionError('Unexpected retraining')):
+            for replacement in (None,b'{',b'{}'):
+                if replacement is None:
+                    result.unlink()
+                else:
+                    result.write_bytes(replacement)
+                self.s = FilamentSession(self.s.folder)
+                self.assertEqual(result.read_bytes(),data)
+                self.assertEqual(self.s.fitted_weights(),weights)
+                self.assertEqual(self.s.export(),before)
+                self.assertEqual(self.s.state(),self.fit)
+            self.edit('undo')
+            result.unlink()
+            self.assertEqual(self.edit('redo')['fields'],self.fit['fields'])
+            self.freeze()
+
+    def test_missing_or_swapped_checkpoint_requires_explicit_refit(self):
+        old = self.s.model
+        cache = self.s.fit.cache/old['key']
+        data = self.s.journal.read_bytes()
+        weights = cache/'weights.npz'
+        weights.unlink()
+        for damaged in (False,True):
+            if damaged:
+                weights.write_bytes(b'other model')
+                (cache/'result.json').write_bytes(b'truncated')
+            self.s = FilamentSession(self.s.folder)
+            state = self.s.state()
+            self.assertIn('preserved',state['error'])
+            self.assertTrue(state['pending'])
+            self.assertFalse(state['can_save_model'])
+            self.assertEqual(state['fields'][0]['labels'],self.fit['fields'][0]['labels'])
+            self.assertEqual(self.starts,[None])
+            self.assertEqual(self.s.journal.read_bytes(),data)
+            self.assertRaises(ValueError,self.freeze)
+        with patch.object(yolo,'availability',return_value=(True,'')):
+            result = self.edit('refit')
+        self.assertEqual(self.starts,[None,None])
+        self.assertNotEqual(self.fit['version'],result['version'])
+        self.assertTrue(result['can_save_model'])
+        preserved, = cache.parent.glob('damaged-*/*/weights.npz')
+        self.assertEqual(preserved.read_bytes(),b'other model')
+        self.assertEqual(FilamentSession(self.s.folder).state(),result)
+
+    def test_legacy_review_only_migrates_intact_fit(self):
+        journal = json.loads(self.s.journal.read_text())
+        saved = journal['history'][journal['cursor']]
+        del saved['weights_sha256'],saved['result_sha256']
+        self.s.journal.write_text(json.dumps(journal))
+        cache = self.s.fit.cache/self.fit['key']
+        (cache/'reviewed.json.gz').unlink()
+        self.s = FilamentSession(self.s.folder)
+        self.assertEqual(self.s.state(),self.fit)
+        self.assertTrue(self.s.current['weights_sha256'])
+        self.assertEqual(self.starts,[None])
+        (cache/'result.json').unlink()
+        self.s = FilamentSession(self.s.folder)
+        self.assertEqual(self.s.state(),self.fit)
+        self.s.journal.write_text(json.dumps(journal))
+        (cache/'result.json').unlink()
+        self.s = FilamentSession(self.s.folder)
+        self.assertFalse(self.s.can_save_model)
+        self.assertEqual(self.starts,[None])

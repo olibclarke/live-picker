@@ -9,9 +9,11 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 from tempfile import TemporaryDirectory
 
+from relion_bridge import verify_images
 from relion_export import stage_job
 from relion_star import star_records, star_table
 
@@ -92,6 +94,7 @@ def _source(project, manifest):
             digest.update(data)
     if digest.hexdigest() != manifest["star_sha256"]:
         raise ValueError("The RELION input STAR changed since this run. Check the original job.")
+    verify_images(project,manifest["images"])
     return name
 
 
@@ -131,6 +134,43 @@ def _check_options(path, command, source):
             or any(v and (k.startswith("param") or (k.startswith("in_") and k != "in_mic"))
                    for k, v in values.items())):
         raise ValueError("The scheduled External job does not match this picker run.")
+
+
+def _matches(current, staged):
+    """A retry can only reuse our own intact output, never edited files or links."""
+    info = current.lstat()
+    if info.st_uid != os.getuid():
+        return False
+    if staged.is_dir():
+        if not stat.S_ISDIR(info.st_mode):
+            return False
+        # The complete picks directory moves in one rename. Missing or
+        # additional coordinate files indicate an intervening change.
+        names = {p.name for p in staged.iterdir()}
+        return (names == {p.name for p in current.iterdir()} and
+                all(_matches(current/name, staged/name) for name in names))
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        return False
+    expected = staged.read_bytes()
+    fd = os.open(current, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY)
+    with os.fdopen(fd, 'rb') as stream:
+        return os.path.samestat(info, os.fstat(fd)) and stream.read(len(expected)+1)==expected
+
+
+def _install(stage, path, script, retry):
+    """Validate every installed entry before moving any still-missing entries."""
+    missing = []
+    for name in ("picks", "autopick.star", "live_picker.json", script):
+        dest = path / name
+        if not dest.exists() and not dest.is_symlink():
+            missing.append(name)
+        elif not retry or not _matches(dest, stage / name):
+            raise FileExistsError(f"Refusing to replace {path.name}/{name}.")
+    for name in missing:
+        dest = path / name
+        if dest.exists() or dest.is_symlink():
+            raise FileExistsError(f"Refusing to replace {path.name}/{name}.")
+        (stage / name).rename(dest)
 
 
 def _worker(job, node):
@@ -174,11 +214,12 @@ def publish(folder, project, manifest):
     binary, version = _tools(project)
     node = NODE[version]
     receipt = folder / "relion-job.json"
-    with (folder / "picks.jsonl").open("rb") as stream:
+    with (folder / "picks.jsonl").open("r+b") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         checkpoint = json.loads((folder / "picks.commit.json").read_text())
         tables = _pipeline(project)
         prior = None
+        scheduled = False
         if receipt.exists():
             # No duplicate registrations after a timeout, restart or lost response.
             prior = json.loads(receipt.read_text())
@@ -189,13 +230,18 @@ def publish(folder, project, manifest):
                     or prior["checkpoint"] != checkpoint["sha256"] or prior["source"] != source):
                 raise ValueError("Check the previous RELION publication for this run.")
             path = project / job
+            if path.is_symlink():
+                raise ValueError("Unexpected RELION job directory.")
             if (path / "RELION_JOB_EXIT_SUCCESS").is_file() and (path / "autopick.star").is_file():
                 _check(tables, job, source, "Succeeded", node)
                 if json.loads((path / "live_picker.json").read_text()) == prior:
                     return _result(prior)
             # A lost response to --addJob may have left a scheduled, unstarted
             # job. Reuse it only after matching our unique command below.
-            _check(tables, job, source, "Scheduled")
+            if path.exists() or _next_job(tables)!=job or any(
+                    row.get("rlnPipeLineProcessName")==job+"/" for row in tables.get("pipeline_processes",())):
+                _check(tables, job, source, "Scheduled")
+                scheduled = True
         else:
             token = "livepicker_" + secrets.token_hex(8)
             job = _next_job(tables)
@@ -225,27 +271,29 @@ def publish(folder, project, manifest):
             (stage / "live_picker.json").write_text(detail)
             if _source(project, manifest) != source or (prior and info != prior):
                 raise ValueError("The source or run settings changed before RELION publication.")
-            if not prior:
+            if not scheduled:
                 if _next_job(_pipeline(project)) != job or path.exists() or path.is_symlink():
                     raise ValueError("Another job started while preparing the export. Retry creating the RELION job.")
                 # Record the intent before asking the pipeliner to change the project.
-                with TemporaryDirectory(dir=folder) as private:
-                    intent = Path(private) / "intent"
-                    intent.write_text(detail)
-                    intent.rename(receipt)
+                if not prior:
+                    with TemporaryDirectory(dir=folder) as private:
+                        intent = Path(private) / "intent"
+                        intent.write_text(detail)
+                        intent.rename(receipt)
                 options = f"fn_exe == {command};in_mic == {source};do_queue == No;nr_threads == 1;"
                 _run(binary, project, "--addJob", "External", "--addJobOptions", options)
             # Never start another user's job if the pipeline changed during scheduling.
             _check(_pipeline(project), job, source, "Scheduled")
-            if path.resolve(strict=True) != path or (path / "job.star").is_symlink():
+            if (path.resolve(strict=True) != path or path.stat().st_uid != os.getuid()
+                    or (path / "job.star").is_symlink() or (path / "job.star").stat().st_uid != os.getuid()):
                 raise ValueError("Unexpected RELION job directory.")
             _check_options(path, command, source)
             try:
-                for name in ("picks", "autopick.star", "live_picker.json", script):
-                    dest = path / name
-                    if dest.exists() or dest.is_symlink():
-                        raise FileExistsError(f"Refusing to replace {job}/{name}.")
-                    (stage / name).rename(dest)
+                _install(stage, path, script, scheduled)
+                if _source(project, manifest) != source:
+                    raise ValueError("The input STAR path changed before RELION publication.")
+                _check(_pipeline(project), job, source, "Scheduled")
+                _check_options(path, command, source)
                 _run(binary, project, "--RunJobs", job+"/", "--schedule", token, "--sec_wait_after", "0")
                 _check(_pipeline(project), job, source, "Succeeded", node)
                 if not (path / "RELION_JOB_EXIT_SUCCESS").is_file() or not (path / "autopick.star").is_file():

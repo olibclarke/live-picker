@@ -202,7 +202,7 @@ def export(folder, manifest, destination):
             or len({r["file"] for r in items}) != len(items)
             or any(not isinstance(r["file"], str) or not r["file"].strip() for r in items)):
         raise ValueError("Expected distinct micrograph names and identifiers.")
-    with (folder / "picks.jsonl").open("rb") as stream:
+    with (folder / "picks.jsonl").open("r+b") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if target.is_symlink() or (target.exists() and not target.is_dir()):
             raise FileExistsError("RELION coordinates already exist for this run.")

@@ -88,7 +88,9 @@ def fit(fields, diameter_px, device, progress, *, total_fields, total_positives=
         updates = max(share, math.ceil(n / (y.BATCH - bool(junk))))
         for start in range(0, updates, STEPS_PER_SLOT):
             end = min(start + STEPS_PER_SLOT, updates)
-            with gpu_scheduler.slot('production', trim=True):
+            with gpu_scheduler.slot('production', trim=True, device=device):
+                if start == 0:
+                    y.check_grid([a.shape for a in train.values()],device,training=True)
                 if net is None:
                     net = y._model(y.weight_path(), device, seed).train()
                     anchors, stride = y._anchors(device)

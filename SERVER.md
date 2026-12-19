@@ -86,9 +86,11 @@ Share the printed HTTP URL with the port. The server uses the direct client addr
 
 ## GPU selection
 
-Use `CUDA_VISIBLE_DEVICES` to restrict the service to approved GPU UUIDs. Put the interactive GPU first. The HTTPS example pins one card. To enable parallel full runs, expose multiple cards when starting the service. Users can select a subset in **GPU selection**. The server queues picker work separately on each GPU. CryoSPARC jobs and other programs can still use those cards.
+Use `CUDA_VISIBLE_DEVICES` to limit the service to approved GPU UUIDs, excluding any display card. Interactive work uses the first permitted GPU in that order. For parallel full runs, expose multiple cards at startup. Users can select a subset in **GPU selection**. The server queues picker work separately on each GPU. CryoSPARC jobs and other programs can still use those cards.
 
-CryoSPARC runs require a local worker matching the workstation hostname. The picker compares the worker's GPU resource slots with visible hardware. Put the registered `cryosparcw` on PATH or set `LIVE_PICKER_CS_WORKER` to its absolute path for exact PCI matching. Without PCI information, the picker only offers models whose entire hardware group is registered and enabled. Ambiguous or missing devices are excluded. GPU numbers can differ between CryoSPARC, CUDA and `nvidia-smi`.
+CryoSPARC samples also require a local worker matching the workstation hostname for GPU use. The picker checks its enabled GPU slots before opening samples, pretraining and starting or resuming full runs. Put the registered `cryosparcw` on PATH or set `LIVE_PICKER_CS_WORKER` to its absolute path for exact PCI matching. Without PCI information, the picker only offers models whose entire hardware group is registered and enabled. GPU numbers can differ between CryoSPARC, CUDA and `nvidia-smi`.
+
+RELION uses the service's visible GPUs for all accounts, including users who signed in with CryoSPARC. Set the service mask before enabling RELION.
 
 ## Verify and maintain
 

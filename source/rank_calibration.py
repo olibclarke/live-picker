@@ -53,7 +53,7 @@ class Subset:
                     masks[i] = mask
                 marks.extend(dict(field=i, x=float(x), y=float(y), kind='positive') for x, y in xy)
             check()
-            with gpu_scheduler.slot('production', trim=True):
+            with gpu_scheduler.slot('production', trim=True, device=teach_ranking._device(net)):
                 check()
                 parts.append(teach_ranking.make_calibration(net, images, marks, masks, diameter))
             check()

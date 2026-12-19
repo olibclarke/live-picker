@@ -37,6 +37,7 @@ def page_html(body, session, mount=b''):
     prefix = mount+b'/s/'+tag
     body = body.replace(b'/api/', prefix+b'/api/')
     body = body.replace(b'live-picker.pause.',b'live-picker.pause.'+tag+b'.')
+    body = body.replace(b'live-picker.species.',b'live-picker.species.'+tag+b'.')
     guard = b"""<script>
     (()=>{
       const api=window.fetch.bind(window);
@@ -301,6 +302,11 @@ class Handler(BaseHTTPRequestHandler):
             self.dispatch()
         except PermissionError:
             self.reply(401,b'{"error":"Session ended. Sign in again."}','application/json')
+        except server_auth.ValidationUnavailable:
+            if urlsplit(self.path).path in PAGES:
+                self.reply(503,b'CryoSPARC is temporarily unavailable. Reload to retry sign-in verification.','text/plain')
+            else:
+                self.reply(503,b'{"error":"CryoSPARC is temporarily unavailable. Please retry."}','application/json')
         except Busy:
             self.login_screen(503,'All picker workers are in use. Try again when one becomes available.')
         except (ValueError,UnicodeError):

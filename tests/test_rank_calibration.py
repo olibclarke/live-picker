@@ -110,7 +110,7 @@ class RankCalibrationTests(unittest.TestCase):
             result = subset.encode(None,10.,lambda:None)
             self.assertEqual((len(result['positives']),len(result['junk_stats'])),(8,5))
             self.assertEqual(slot.call_count,2)
-            slot.assert_called_with('production',trim=True)
+            slot.assert_called_with('production',trim=True,device=torch.device('cpu'))
             with self.assertRaises(InterruptedError):
                 subset.encode(None,10.,Mock(side_effect=[None,None,InterruptedError]))
             self.assertEqual(calls.call_count,3)

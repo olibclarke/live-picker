@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Train from field one only. Cache predictions atomically and retain the latest maps in memory."""
+import gzip
 import hashlib
 import json
 import logging
 from pathlib import Path
 import re
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 import time
 from zipfile import BadZipFile
+import zlib
 
 import numpy as np
 
@@ -18,6 +20,21 @@ from filament_metrics import compare, aggregate
 DEFAULT_THRESHOLD = .65
 REVISION = 'oriented-v2'
 NETWORKS = ('cnn', 'yolo')
+
+
+class DamagedFit(ValueError):
+    """A reviewed checkpoint cannot be verified. Never train during recovery."""
+
+
+def _record_bytes(result):
+    return json.dumps(result,allow_nan=False,separators=(',',':')).encode()
+
+
+def _replace(path, data):
+    with TemporaryDirectory(dir=path.parent) as tmp:
+        staged = Path(tmp)/path.name
+        staged.write_bytes(data)
+        staged.replace(path)
 
 
 def network(method):
@@ -136,7 +153,7 @@ class Fitter:
         """Score just the requested image from the short fit. No checkpoint or cached maps."""
         engine = network('yolo')
         first = self.frame(0)
-        with gpu_scheduler.slot(trim=True):
+        with gpu_scheduler.slot(trim=True,device=device):
             previous = self._previous(labels,start_model,parent,engine,device)
             net,_ = engine.train(first,labels,device=device,previous=previous,provisional=True)
             out = engine.outputs(net,first,mixed=mixed)
@@ -147,7 +164,7 @@ class Fitter:
         ridge = engine.ridge(frame,out,levels)
         on_field('provisional',visible,trace(ridge,self.step),ridge)
 
-    def fit(self, labels, *, force=False, method='filter', pretrained=None, device=None,
+    def fit(self, labels, *, force=False, method='filter', pretrained=None, device=None, damaged_key=None,
             start_model=None, update=None, mixed=False, fused=False, visible=0, parent=None, on_field=None):
         if start_model is not None and pretrained is not None:
             raise ValueError('Choose a starting model or a fitted checkpoint')
@@ -157,8 +174,14 @@ class Fitter:
         record = path/'result.json'
         if pretrained is not None and method not in NETWORKS:
             raise ValueError('Pretrained weights require a filament network')
-        if not force and pretrained is None and record.is_file():
-            return self.load(key)
+        if not force and pretrained is None:
+            if key!=damaged_key and record.is_file():
+                return self.load(key)
+            if method in NETWORKS and (record.exists() or (path/'weights.npz').exists()):
+                # Only a user-requested fit reaches this point. Preserve an
+                # incomplete previous attempt, even if training now fails.
+                path.rename(Path(mkdtemp(dir=self.cache,prefix='damaged-'))/key)
+                path.mkdir()
         if parent is not None and on_field and method=='yolo':
             try:
                 self._preview(labels,start_model,parent,visible,mixed,on_field,
@@ -176,10 +199,10 @@ class Fitter:
                 info = json.loads(source.with_suffix('.json').read_text())
                 if info['training_key']!=training:
                     raise ValueError(f'The {method.upper()} checkpoint belongs to different training data')
-                with gpu_scheduler.slot():
+                with gpu_scheduler.slot(device=device):
                     net = engine.restore(source,device=device)
             elif update is not None:
-                with gpu_scheduler.slot(trim=True):
+                with gpu_scheduler.slot(trim=True,device=device):
                     previous = self._previous(labels,start_model,update,engine,device)
                     net,info = engine.train(self.frame(0),labels,device=device,previous=previous,
                                             provisional=True)
@@ -187,7 +210,7 @@ class Fitter:
             elif start_model is not None:
                 if self.library is None:
                     raise ValueError('No filament model library configured')
-                with gpu_scheduler.slot(trim=True):
+                with gpu_scheduler.slot(trim=True,device=device):
                     initial = self.library.load('filament',start_model,engine.create(device))
                     if labels:
                         net,info = engine.train(self.frame(0),labels,device=device,initial=initial)
@@ -198,7 +221,7 @@ class Fitter:
                         info = dict(steps=0,recipe=engine.RECIPE)
                 info.update(training_key=training,start_model=start_model)
             else:
-                with gpu_scheduler.slot(trim=True):
+                with gpu_scheduler.slot(trim=True,device=device):
                     net,info = engine.train(self.frame(0),labels,device=device)
                 info['training_key'] = training
             if fused:
@@ -220,7 +243,7 @@ class Fitter:
         # a different field, defer tracing field 0 and reuse its network output.
         order = list(range(len(self.images)))
         if visible and method=='yolo':
-            with gpu_scheduler.slot():
+            with gpu_scheduler.slot(device=device):
                 first_out = engine.outputs(net,self.frame(0),mixed=mixed)
             extra['levels'] = engine.calibration(self.frame(0),first_out)
             order.insert(0,order.pop(visible))
@@ -232,7 +255,7 @@ class Fitter:
                 if i==0 and 'levels' in extra:
                     out = first_out
                 else:
-                    with gpu_scheduler.slot():
+                    with gpu_scheduler.slot(device=device):
                         out = engine.outputs(net,frame,mixed=mixed)
                     if i==0:
                         extra['levels'] = engine.calibration(frame,out)
@@ -248,17 +271,50 @@ class Fitter:
                 on_field('full',i,predictions[i],ridge)
         result = dict(key=key,method=method,**extra,predictions=predictions,timings=timings,
                       fit_time=fit_time,total=time.perf_counter()-t)
-        tmp = path/'result.tmp'
-        tmp.write_text(json.dumps(result,allow_nan=False,separators=(',',':')))
-        tmp.replace(record)
+        _replace(record,_record_bytes(result))
         return result
 
-    def load(self, key):
+    def pin(self, result):
+        """Journal both identities and keep an exact, compact copy of reviewed paths.
+
+        Re-scoring on different hardware can shift a predicted centre or a
+        borderline cutoff. Restore the original predictions byte for byte.
+        """
+        data = _record_bytes(result)
+        path = self.cache/result['key']
+        digest = hashlib.sha256(data).hexdigest()
+        _replace(path/'reviewed.json.gz',gzip.compress(data,compresslevel=1))
+        return dict(weights_sha256=result['weights_sha256'],result_sha256=digest)
+
+    def load(self, key, *, weights_sha256=None, result_sha256=None):
         path = self.cache/key
-        result = json.loads((path/'result.json').read_text())
+        record = path/'result.json'
+        restore = False
+        if result_sha256 is not None:
+            try:
+                data = record.read_bytes()
+            except FileNotFoundError:
+                data = b''
+            if hashlib.sha256(data).hexdigest()!=result_sha256:
+                try:
+                    data = gzip.decompress((path/'reviewed.json.gz').read_bytes())
+                except (EOFError,gzip.BadGzipFile,zlib.error) as exc:
+                    raise DamagedFit('Damaged filament prediction backup') from exc
+                if hashlib.sha256(data).hexdigest()!=result_sha256:
+                    raise DamagedFit('Filament prediction checksum mismatch')
+                restore = True
+        else:
+            data = record.read_bytes()
+        result = json.loads(data)
+        if not isinstance(result,dict) or result.get('key')!=key:
+            raise DamagedFit('Invalid filament result')
+        if weights_sha256 is not None and result.get('weights_sha256')!=weights_sha256:
+            raise DamagedFit('Filament checkpoint differs from the reviewed fit')
         if result.get('method') in NETWORKS:
             if hashlib.sha256((path/'weights.npz').read_bytes()).hexdigest()!=result['weights_sha256']:
-                raise ValueError(f"Filament {result['method'].upper()} weight checksum mismatch")
+                raise DamagedFit(f"Filament {result['method'].upper()} weight checksum mismatch")
+        if restore:
+            _replace(record,data)
         return result
 
     def _ridge_path(self, key, i, result):
@@ -298,7 +354,7 @@ class Fitter:
                     pass  # Optional missing or incomplete cache. Use the verified weights.
             if result.get('method') in NETWORKS:
                 engine = network(result['method'])
-                with gpu_scheduler.slot():
+                with gpu_scheduler.slot(device=self.device):
                     net = engine.restore(self.cache/key/'weights.npz',device=self.device)
                     out = engine.outputs(net,frame,mixed=result.get('mixed',False))
                 self.ridges[key,i] = engine.ridge(frame,out,result['levels'])

@@ -145,6 +145,18 @@ class ServerAuthTests(unittest.TestCase):
         self.assertEqual(server_auth.authenticate('http://127.0.0.1:39000', self.profiles['one'],
                                                   self.password)['user_id'], 'one')
 
+    def test_transport_outage_is_distinct_from_revocation(self):
+        auth = self.sign_in()
+        self.factory.side_effect = TimeoutError('private')
+        with self.assertRaises(server_auth.ValidationUnavailable) as caught:
+            server_auth.validate(self.url,auth)
+        self.assertIsNone(caught.exception.__context__)
+        self.assertNotIn('private',str(caught.exception))
+        self.factory.side_effect = ValueError('invalid')
+        with self.assertRaises(RuntimeError) as caught:
+            server_auth.validate(self.url,auth)
+        self.assertNotIsInstance(caught.exception,server_auth.ValidationUnavailable)
+
     def test_sensitive_failure_details_are_discarded(self):
         auth = self.sign_in()
         error = ' '.join([self.profiles['one'], self.password, sha256(self.password.encode()).hexdigest(),

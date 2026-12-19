@@ -30,7 +30,12 @@ jobs:
           python source/build_release.py
           cd dist
           sha256sum --check SHA256SUMS
-          python -I live_picker.py --offline --check
+          python -I live_picker.py --offline --check-imports
+          if python -I live_picker.py --offline --check 2>readiness.log; then
+            echo "Expected readiness to fail without weights"
+            exit 1
+          fi
+          grep -q "YOLO check failed.*Filaments" readiness.log
           python -I live_picker.py --source recovered.zip
           cmp recovered.zip live-picker-source.zip
   package:

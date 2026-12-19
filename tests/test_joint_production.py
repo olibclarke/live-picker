@@ -82,12 +82,14 @@ class JointProductionTests(unittest.TestCase):
         def restore(folder,meta,device,**kwargs):
             return load(folder,meta,'cpu',**kwargs)
         with (patch('production_devices.inventory',return_value=cards),
+              patch('teach_yolo._cuda_free',return_value=8*2**30),
               patch.object(torch.cuda,'device',side_effect=lambda d:nullcontext()),
               patch.object(yolo_production,'load',side_effect=restore) as restore_mock):
             self.hub.handle(req)
             run = self.cs.wait()
             self.assertEqual(run['status'],'completed')
             self.assertEqual(run['gpu_labels'],[cards[1].label,cards[0].label])
+            self.assertEqual(run['gpu_keys'],[cards[1].key,cards[0].key])
             self.assertEqual([c.args[2] for c in restore_mock.call_args_list],['cuda:1','cuda:0'])
             folder = self.cs.root/'new/runs/joint'
             rows = list(map(json.loads,(folder/'picks.jsonl').read_text().splitlines()))
@@ -101,6 +103,11 @@ class JointProductionTests(unittest.TestCase):
             self.assertIn('no longer permitted',self.hub.status()['error'])
             self.assertEqual(restore_mock.call_count,2)
             self.cs.project.create_external_job.assert_not_called()
+        self.hub.device = 'cpu'
+        self.hub.handle(dict(action='resume',sample='new',name='joint',resume_cpu=True))
+        recovered = self.cs.wait()
+        self.assertEqual(recovered['status'],'completed')
+        self.assertEqual(recovered['gpu_keys'],[])
 
     def test_immediate_and_deferred_publication(self):
         self.edit('add', kind='negative', species=0, x=25., y=97.)

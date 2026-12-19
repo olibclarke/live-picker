@@ -27,7 +27,7 @@ _MAX_REJECTS = 64
 
 def _device(net):
     # Junk-only ranking also works without a feature extractor.
-    first = next(net.parameters(), None)
+    first = next(net.parameters(), None) if net is not None else None
     return first.device if first is not None else torch.device('cpu')
 
 

@@ -245,7 +245,7 @@ class _YoloTask:
                 options["light"] = True
             if self.calibration_source:
                 options['calibration_source'] = self.calibration_source
-        with gpu_scheduler.slot(trim=True):
+        with gpu_scheduler.slot(trim=True,device=getattr(self.worker,'device',None)):
             return self.worker.score(self.images,self.marks,field,diameter,**options)
 
 
@@ -990,7 +990,7 @@ class TeachingRoom:
         else:
             samples = [dict(id=name,title=title) for name,title in self.studies.items()]
             samples.extend(dict(id=s.name,title=s.title) for s in self.locals.values())
-        return dict(samples=samples,device=self.device,home='/' if self.hub is not None else None,
+        return dict(samples=samples,device=getattr(self.hub,'device',self.device),home='/' if self.hub is not None else None,
                     production=self.hub is not None,
                     folderPicker=self.folder_picker,filamentURL=getattr(self,'filament_url',None))
 
@@ -1001,7 +1001,7 @@ class TeachingRoom:
                 raise ValueError('The open sample changed. Return to the sample hub.')
             if self.owner is not s:
                 library = ModelLibrary(getattr(self.hub,'root',s.real.parent)/'.models')
-                self.current = TeachingSession(hub_source(s),self.device,library=library)
+                self.current = TeachingSession(hub_source(s),getattr(s,'device',self.device),library=library)
                 self.owner = s
         else:
             if not isinstance(name,str) or (name not in self.studies and name not in self.locals):

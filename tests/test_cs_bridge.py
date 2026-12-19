@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Disconnected controller and round-trip tests. No credentials or server access."""
 from contextlib import nullcontext
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import io
 import json
@@ -28,6 +29,14 @@ def dataset():
             "ctf/exp_group_id": np.array([14,9])}
 
 
+def denoised_dataset():
+    d = dataset()
+    for key,values in dict(path=["J10/den.mrcs"]*2,idx=[0,1],
+                           shape=[[21,27]]*2,psize_A=[2.5]*2).items():
+        d[bridge.DENOISED+"/"+key] = np.asarray(values)
+    return d
+
+
 def job(key, data, kind="exposure"):
     group = "particles" if kind == "particle" else "exposures"
     spec = Obj(type=kind, num_items=len(data["uid"]), slots=[],
@@ -35,7 +44,7 @@ def job(key, data, kind="exposure"):
     def load(name, slots):
         assert name == group
         return {k:v for k,v in data.items() if k == "uid" or k.split("/")[0] in slots}
-    return Obj(uid=key, outputs={group:spec}, load_output=load)
+    return Obj(uid=key, status="completed", outputs={group:spec}, load_output=load)
 
 
 def allocate(name, n):
@@ -638,6 +647,57 @@ class BridgeTests(unittest.TestCase):
             bridge.publish_picks("P1","W5",self.root,self.picks,publish=True)
         self.cs.create_external_job.assert_not_called()
 
+    def test_changed_denoised_mapping_and_legacy_runs_blocked_before_publication(self):
+        d = denoised_dataset()
+        self.jobs["J10"] = job("J10",d)
+        for job_id in ("J9","J10"):
+            with self.subTest(job=job_id):
+                m,read = bridge.open_source("P1",job_id,denoised="J10",bin=2)
+                self.manifest_path.write_text(json.dumps(m))
+                d[bridge.DENOISED+"/idx"][:] = [1,0]
+                changed,_ = bridge.open_source("P1",job_id,denoised="J10",bin=2)
+                self.assertNotEqual(changed,m)
+                with self.assertRaisesRegex(ValueError,"Denoised image changed"):
+                    read(0)
+                with self.assertRaisesRegex(ValueError,"Denoised image changed"):
+                    bridge.publish_picks("P1","W5",self.root,self.picks,publish=True)
+                d[bridge.DENOISED+"/idx"][:] = [0,1]
+                for row in m["images"]:
+                    del row["denoised_input"]
+                with self.assertRaisesRegex(ValueError,"older run"),bridge.live_run("P1","W5",m):
+                    self.fail("Started an unverified denoised run")
+        self.cs.create_external_job.assert_not_called()
+
+    def test_completed_sources_required_on_launch_resume_and_delayed_publication(self):
+        self.jobs["J10"] = job("J10",denoised_dataset())
+        for endpoint in ("J9","J10"):
+            controller = self.jobs[endpoint]
+            controller.model = Obj(completed_at=datetime(2026,1,1,tzinfo=timezone.utc),completed_count=1)
+            options = dict(denoised="J10" if endpoint=="J10" else None)
+            manifest,_ = bridge.open_source("P1","J9",**options)
+            self.manifest_path.write_text(json.dumps(manifest))
+            controller.status = "running"
+            for probe in (False,True):
+                with self.assertRaisesRegex(ValueError,"completed"):
+                    bridge.open_source("P1","J9",probe=probe,**options)
+            with self.assertRaisesRegex(ValueError,"completed"):
+                bridge.publish_picks("P1","W5",self.root,self.picks,publish=True)
+            controller.status = None
+            with self.assertRaisesRegex(ValueError,"unknown"):
+                bridge.open_source("P1","J9",**options)
+            controller.status = "completed"
+            controller.model.completed_at += timedelta(hours=1)
+            changed,_ = bridge.open_source("P1","J9",**options)
+            self.assertNotEqual(changed,manifest)
+            with self.assertRaisesRegex(ValueError,"changed"):
+                bridge.publish_picks("P1","W5",self.root,self.picks,publish=True)
+        self.cs.create_external_job.assert_not_called()
+        with self.assertRaisesRegex(ValueError,"changed"),bridge.live_run("P1","W5",changed) as run:
+            run.progress(2,2,2,1.)
+            controller.model.completed_count += 1
+            run.finish(self.picks)
+        self.output.save_output.assert_not_called()
+
     def test_monitored_external_run_and_single_log_event(self):
         events = []
         def log(text, **kwargs):
@@ -648,11 +708,9 @@ class BridgeTests(unittest.TestCase):
         path = self.root/"stream.jsonl"
         path.write_text(json.dumps(dict(uid=str(U[0]),xy=[[.5,.25]]))+"\n"+
                         json.dumps(dict(uid=str(U[1]),xy=[]))+"\n")
-        d = dataset()
-        d[bridge.DENOISED+"/path"] = ["a","b"]
-        self.jobs["J10"] = job("J10",d)
-        self.manifest["sources"] = {"denoised":"J10:exposures"}
-        with bridge.live_run("P1","W5",self.manifest) as run:
+        self.jobs["J10"] = job("J10",denoised_dataset())
+        manifest,_ = bridge.open_source("P1","J9",denoised="J10",bin=2)
+        with bridge.live_run("P1","W5",manifest) as run:
             self.assertEqual(run.uid,"J99")
             self.output.run.assert_called_once()
             self.assertEqual(self.output.connect.call_count,2)
@@ -684,6 +742,54 @@ class BridgeTests(unittest.TestCase):
             with bridge.live_run("P1","W5",self.manifest) as run:
                 run.progress(1,2,1,5.)
         self.output.save_output.assert_not_called()
+
+    def test_monitored_empty_particle_and_gap_results_have_typed_readback(self):
+        self.output.alloc_output.side_effect = scored_output
+        path = self.root/"empty.jsonl"
+        for gaps in (False,True):
+            events = [dict(uid=str(key),xy=[],scores=[]) for key in U]
+            if gaps:
+                for event in events:
+                    event.update(score_gaps=[])
+            path.write_text("".join(json.dumps(e)+"\n" for e in events))
+            with bridge.live_run("P1","W5",self.manifest,scored=True,score_gap_power=gaps) as run:
+                run.progress(2,2,0,1.)
+                run.finish(path,200)
+            self.assertEqual(run.saved[0].shape,(0,))
+            self.assertEqual(run.saved[1]["location/micrograph_shape"].shape,(0,2))
+            self.assertEqual(run.saved[1]["pick_stats/power"].shape,(0,))
+            with self.assertRaisesRegex(ValueError,"No picks supplied"):
+                bridge.publish_picks("P1","W5",self.root,path,publish=True)
+        self.assertEqual(self.cs.create_external_job.call_count,2)
+        for event,error in ((dict(uid=str(U[0]),xy=[],scores=[]),"Incomplete JSONL"),
+                            (dict(uid=str(U[0]),xy=[],scores=[.7]),"Invalid scores")):
+            path.write_text(json.dumps(event)+"\n")
+            with self.assertRaisesRegex(ValueError,error):
+                bridge.read_picks(path,self.manifest["images"],complete=True,with_scores=True)
+
+    def test_empty_monitored_filament_output_still_exports_training_picks(self):
+        from filament_native import encode, CTF_SCHEMA
+        for key,(dtype,shape) in CTF_SCHEMA.items():
+            self.raw.setdefault(key,np.zeros((2,*shape),dtype))
+        self.raw["ctf/type"] = np.array(["simple","simple"])
+        self.raw["mscope_params/accel_kv"] = np.array([300,300])
+        self.jobs["J9"] = job("J9",self.raw)
+        saved = self.training_outputs(filament=True)
+        def event(item,tracks):
+            return encode(item,tracks,np.zeros(item["shape"],np.float32),factor=2,diameter=10,spacing=5)
+        path = self.root/"empty-filaments.jsonl"
+        items = self.manifest["images"]
+        path.write_text("".join(json.dumps(event(item,[]))+"\n" for item in items))
+        traces = [dict(id="track",score=.76,points=[[5,8],[7,8],[9,8]])]
+        labels = dict(manifest=self.manifest,events=[event(items[0],traces)])
+        with patch.object(bridge,"save_exposures"),patch.object(bridge,"verify_exposures"):
+            with bridge.live_run("P1","W5",self.manifest,scored=True,filament=True,training=labels) as run:
+                run.progress(2,2,0,1.)
+                run.finish(path,10)
+        self.assertEqual(saved["particles"]["uid"].shape,(0,))
+        self.assertEqual(saved["particles"]["filament/start_frac"].shape,(0,2))
+        self.assertEqual(saved["particles"]["ctf/shift_A"].shape,(0,2))
+        self.assertEqual(saved["training_picks"]["uid"].shape,(3,))
 
     def test_incomplete_stream_or_source_drift_aborts(self):
         path = self.root/"stream.jsonl"
