@@ -142,8 +142,10 @@ class SampleHandler(Handler):
                 return self.send(server.pool.submit(sample.training).result())
             if path=='/api/preview':
                 return self.send(server.pool.submit(sample.preview,int(val('version')),float(val('threshold')),val('mode')).result())
-            if re.fullmatch(r'/real/[0-9]{1,3}-(raw|low|denoised)\.jpg',path):
-                return self.send((sample.real/'display'/Path(path).name).read_bytes(),'image/jpeg')
+            image = re.fullmatch(r'/real/([0-9]{1,3})-(raw|low|denoised)\.jpg',path)
+            if image:
+                jpeg = server.pool.submit(sample.review_jpeg,int(image[1]),image[2]).result()
+                return self.send(jpeg,'image/jpeg')
             return self.send_error(404)
         except (KeyError,ValueError,FileNotFoundError) as exc:
             self.send(dict(error=str(exc)),status=400)

@@ -861,13 +861,13 @@ function showActivity(title,loading) {
     label=saved?'Checking saved sample…':'Checking source…';
     bar.removeAttribute('value');
   } else {
-    // Each selected image is read once and then prepared for display.
+    // Count a field as ready once the sample has checked its local image planes.
     // Keep one continuous bar across both passes, even with denoising and masks.
     bar.max=saved?total:2*total;
     bar.value=(loaded ?? 0)+previews;
     const steps=[];
     if (!saved) steps.push('Loaded '+count(loaded)+' / '+count(total));
-    steps.push('Previews '+count(previews)+' / '+count(total));
+    steps.push('Ready '+count(previews)+' / '+count(total));
     if (previews===total) steps.push('Opening…');
     label=steps.join(' · ');
   }

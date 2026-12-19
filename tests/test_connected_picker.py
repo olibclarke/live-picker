@@ -148,6 +148,37 @@ class ConnectedTests(unittest.TestCase):
             (None,0),(None,1))])      # cached sample, no source reads
         self.assertIsNone(self.hub.status()['loading'])
 
+    def test_yolo_opens_without_rendering_legacy_review_jpegs(self):
+        from sample_model import local_plane
+        from real_picker import display
+
+        self.hub.install(self.options)
+        sample = self.hub.sample
+        query = dict(sample=['new'],field=['1'])
+        before = self.room.read('/api/teach/image',query)
+        self.assertEqual(before[1],'image/png')
+        folder = sample.real/'display'
+        self.assertFalse(list(folder.glob('*.jpg')))
+
+        raw = local_plane(sample.data,sample.rows[1],'raw')
+        display(raw,self.root,1)
+        self.assertEqual(sample.review_jpeg(1,'low'),(self.root/'1-low.jpg').read_bytes())
+        self.assertFalse((folder/'1-denoised.jpg').exists())
+        with patch('sample_model.local_plane',side_effect=AssertionError('Expected cached JPEG')):
+            self.assertEqual(sample.review_jpeg(1,'raw'),(self.root/'1-raw.jpg').read_bytes())
+        self.assertTrue(sample.review_jpeg(1,'denoised').startswith(b'\xff\xd8'))
+        self.assertFalse(list(folder.glob('0-*.jpg')))
+        self.hub.open('new')
+        self.assertEqual(sample.identity,self.hub.sample.identity)
+        self.assertEqual(self.room.read('/api/teach/image',query),before)
+        self.assertFalse(list(folder.glob('0-*.jpg')))
+
+    def test_review_jpeg_rejects_missing_fields_and_planes(self):
+        self.hub.install(dict(self.options,job='J2'))
+        for field,kind in [(-1,'low'),(2,'raw'),(1,'denoised'),(0,'other')]:
+            with self.subTest(field=field,kind=kind), self.assertRaises(ValueError):
+                self.hub.sample.review_jpeg(field,kind)
+
     def test_failure_clears_partial_progress_and_preserves_active_sample(self):
         self.hub.install(dict(self.options,name='previous'))
         self.planes.side_effect = [np.ones((160,192),np.float32),OSError('Image unavailable')]

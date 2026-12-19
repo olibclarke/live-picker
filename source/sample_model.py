@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import secrets
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import numpy as np
@@ -131,16 +132,10 @@ class Sample(Session):
         for i,item in enumerate(rows):
             raw = local_plane(data,item,'raw')
             digest.update(raw.tobytes())
-            if not (folder/'display'/f'{i}-low.jpg').is_file():
-                display(raw,folder/'display',i)
             if self.denoised is not None:
                 raw = local_plane(data,item,'denoised')
                 digest.update(raw.tobytes())
-                path = folder/'display'/f'{i}-denoised.jpg'
-                if not path.is_file():
-                    a = (128+37*normalize(raw-gaussian_filter(raw,35.))).clip(0,255).astype(np.uint8)
-                    Image.fromarray(a).save(path,quality=94)
-                self.denoised.append('/real/'+path.name)
+                self.denoised.append(f'/real/{i}-denoised.jpg')
             if i in self.training_fields and item.get('mask'):
                 digest.update(local_plane(data,item,'mask').tobytes())
             self.inputs.append(binned_input(raw))
@@ -170,6 +165,28 @@ class Sample(Session):
         self.previous = self.previous_comparison = self.key = self.first = self.candidates = None
         self.fields = self.predict(self.events[:self.cursor])
         self.comparison = self.compare(self.fields)
+
+    def review_jpeg(self, i, kind):
+        """Only /review needs these files. YOLO displays the float planes directly."""
+        if not 0 <= i < self.n or kind not in ('raw','low','denoised'):
+            raise ValueError('Unknown review image')
+        if kind == 'denoised' and self.denoised is None:
+            raise ValueError('Denoised images are unavailable')
+        folder = self.real/'display'
+        path = folder/f'{i}-{kind}.jpg'
+        if not path.is_file():
+            # Publish complete files only. Raw and low-pass share a background estimate.
+            with TemporaryDirectory(dir=folder) as tmp:
+                stage = Path(tmp)
+                if kind == 'denoised':
+                    a = local_plane(self.data,self.rows[i],'denoised')
+                    frame = (128+37*normalize(a-gaussian_filter(a,35.))).clip(0,255).astype(np.uint8)
+                    Image.fromarray(frame).save(stage/path.name,quality=94)
+                else:
+                    display(local_plane(self.data,self.rows[i],'raw'),stage,i)
+                for image in list(stage.iterdir()):
+                    image.replace(folder/image.name)
+        return path.read_bytes()
 
     def edit(self, event):
         if not self.review_available:
