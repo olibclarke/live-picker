@@ -75,7 +75,18 @@ class ServerUITests(unittest.TestCase):
         self.assertIn({"name": "referrer", "content": "same-origin"}, page.elements("meta"))
         self.assertNotIn(b'role="alert"', body)
         self.assertIn(b"cryosparc.example.org", body)
-        self.assertFalse(page.elements("script"))
+        self.assertEqual(page.elements("script"), [{"id": "login-feedback"}])
+        # HTTPS still works as a native form with JavaScript disabled.
+        self.assertNotIn("disabled", page.elements("button")[0])
+
+    def test_login_progress_is_announced_outside_the_busy_form(self):
+        for options in ({}, dict(relion=True, relion_accounts="register", mode="relion-register")):
+            with self.subTest(options=options):
+                body = server_ui.login_page("host", **options)
+                after = Page(body.partition(b"</form>")[2])
+                self.assertIn({"id": "login-status", "role": "status"}, after.elements("span"))
+                self.assertIn(b'prefers-reduced-motion', body)
+                self.assertNotIn(b'aria-busy="true"', body)
 
     def test_relion_source_does_not_automatically_allow_local_accounts(self):
         for relion, accounts in ((False, True), (True, False), (True, "disabled")):
@@ -85,7 +96,7 @@ class ServerUITests(unittest.TestCase):
                 self.assertEqual(b"under New sample" in body, relion)
                 self.assertNotIn(b"relion-login", body)
                 self.assertNotIn(b"relion-register", body)
-                self.assertFalse(Page(body).elements("script"))
+                self.assertEqual(Page(body).elements("script"), [{"id": "login-feedback"}])
                 self.assertEqual(Page(body).elements("form")[0]["action"], "/login")
 
     def test_local_login_and_registration(self):
@@ -120,7 +131,7 @@ class ServerUITests(unittest.TestCase):
     def test_escape_configuration_errors_and_identity(self):
         attack = '"><script>unsafe()</script>'
         body = server_ui.login_page("host" + attack, "Sign in again " + attack)
-        self.assertFalse(Page(body).elements("script"))
+        self.assertEqual(Page(body).elements("script"), [{"id": "login-feedback"}])
         self.assertIn(b'role="alert"', body)
         self.assertIn(b"Sign in again", body)
         self.assertNotIn(attack.encode(), body)

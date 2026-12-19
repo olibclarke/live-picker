@@ -63,6 +63,17 @@ input{background:var(--input);color:var(--ink)}
 button{margin-top:3px;border-color:transparent;color:var(--on-accent);background:var(--accent);
   font-weight:650;cursor:pointer}
 button:hover{background:var(--accent-hover)}
+form[aria-busy=true] button{display:flex;align-items:center;justify-content:center;gap:9px;
+  background:var(--accent);cursor:progress}
+form[aria-busy=true] button::before{content:"";width:14px;height:14px;border:2px solid currentColor;
+  border-right-color:transparent;border-radius:50%}
+@media(prefers-reduced-motion:no-preference){
+  form[aria-busy=true] button::before{animation:spin .8s linear infinite}
+  @keyframes spin{to{transform:rotate(1turn)}}
+}
+#login-status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+button:disabled{cursor:default}
+form[aria-busy=true] [role=alert]{visibility:hidden}
 .providers{display:flex;gap:3px;padding:3px;background:var(--input);border:1px solid var(--line);border-radius:10px}
 .providers button{margin:0;padding:6px;min-height:36px;font-size:14px;color:var(--muted);background:none}
 .providers button[aria-pressed=true]{color:var(--accent);background:var(--soft)}
@@ -125,6 +136,7 @@ a:hover{color:var(--accent)}
       $credentials
       <button type="submit"$disabled>$submit</button>
     </form>
+    <span id="login-status" role="status"></span>
     $alternate
     <p class="note">$note</p>
   </div>
@@ -136,5 +148,36 @@ a:hover{color:var(--accent)}
 </div>
 </main>
 $switcher
+<script id="login-feedback">
+(() => {
+  const form = document.querySelector("form");
+  const submit = form.querySelector("button[type=submit]");
+  const status = document.getElementById("login-status");
+  let label = "";
+  function busy(active) {
+    form.closest(".panel").querySelectorAll("button").forEach(b => b.disabled = active);
+    form.querySelectorAll(".credentials input").forEach(field => field.readOnly = active);
+    if (active) {
+      label = submit.textContent;
+      form.setAttribute("aria-busy", "true");
+      const register = form.querySelector(".credentials").dataset.mode.endsWith("-register");
+      submit.textContent = status.textContent = register ? "Creating account…" : "Signing in…";
+    } else {
+      form.removeAttribute("aria-busy");
+      submit.textContent = label;
+      status.textContent = label = "";
+    }
+  }
+  form.addEventListener("submit", event => {
+    if (label) return event.preventDefault();
+    // Lab HTTP seals the credentials and submits a separate payload. Wait until
+    // the browser builds the actual request so a local failure never looks busy.
+    form.addEventListener("formdata", () => busy(true), {once:true});
+  });
+  window.addEventListener("pageshow", () => {
+    if (label) busy(false);
+  });
+})();
+</script>
 </body>
 </html>

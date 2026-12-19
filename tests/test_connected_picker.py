@@ -114,13 +114,51 @@ class ConnectedTests(unittest.TestCase):
                 self.assertEqual(reply['sample']['name'],previous)
                 self.assertEqual(reply['busy'],expected)
                 self.assertEqual(self.hub.status()['busy'],expected)
+                initial = dict(loaded=0 if action['action']=='prepare' else None,previews=0,total=None)
+                self.assertEqual(reply['loading'],initial)
             finally:
                 release.set()
             self.hub.jobs.submit(lambda:None).result(timeout=10)
             status = self.hub.status()
             self.assertIsNone(status['error'])
             self.assertIsNone(status['busy'])
+            self.assertIsNone(status['loading'])
+            self.assertEqual(reply['loading'],initial)
             self.assertEqual(status['sample']['name'],action['name'])
+
+    def test_progress_counts_images_only_after_all_planes_and_then_previews(self):
+        import sample_model
+        snapshots = []
+        def observe(fn):
+            def record(*args,**kwargs):
+                snapshots.append(self.hub.status()['loading'])
+                return fn(*args,**kwargs)
+            return record
+        self.planes.side_effect = observe(self.planes.side_effect)
+        with patch.object(sample_model,'binned_input',observe(sample_model.binned_input)):
+            self.hub.handle(dict(self.options,action='prepare'))
+            self.hub.jobs.submit(lambda:None).result(timeout=10)
+            self.assertIsNone(self.hub.error)
+            self.hub.handle(dict(action='open',name='new'))
+            self.hub.jobs.submit(lambda:None).result(timeout=10)
+            self.assertIsNone(self.hub.error)
+        self.assertEqual(snapshots,[dict(loaded=n,previews=p,total=2) for n,p in (
+            (0,0),(0,0),(1,0),(1,0),  # original and denoised, twice
+            (2,0),(2,1),              # new previews
+            (None,0),(None,1))])      # cached sample, no source reads
+        self.assertIsNone(self.hub.status()['loading'])
+
+    def test_failure_clears_partial_progress_and_preserves_active_sample(self):
+        self.hub.install(dict(self.options,name='previous'))
+        self.planes.side_effect = [np.ones((160,192),np.float32),OSError('Image unavailable')]
+        self.hub.handle(dict(self.options,action='prepare',job='J2'))
+        self.hub.jobs.submit(lambda:None).result(timeout=10)
+        state = self.hub.status()
+        self.assertIn('Image unavailable',state['error'])
+        self.assertIsNone(state['loading'])
+        self.assertIsNone(state['busy'])
+        self.assertEqual(state['sample']['name'],'previous')
+        self.assertEqual(state['samples'],['previous'])
 
     def test_short_sample_reports_source_output_and_count(self):
         error = r"P1/J3:exposures contains 2 images. After skipping 1, 1 remains. You requested 2"

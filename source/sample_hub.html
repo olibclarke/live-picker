@@ -157,6 +157,18 @@ dd {font-size:16px}
 #filament-hint {margin-top:-6px}
 #activity {padding-bottom:10px}
 .notice {padding:10px 14px;margin-bottom:12px;border:1px solid #426589;border-radius:8px;color:var(--accent);background:var(--inset);overflow-wrap:anywhere;white-space:pre-wrap}
+#busy {white-space:normal}
+#busy .row {gap:4px 16px;justify-content:space-between}
+#busy-title {white-space:pre-wrap}
+#load-counts {font-size:13px;color:var(--ink);font-weight:550}
+#sample-progress {height:7px;appearance:none}
+#sample-progress:indeterminate {background:var(--line) linear-gradient(var(--accent),var(--accent)) center / 28% 100% no-repeat}
+#sample-progress:indeterminate::-webkit-progress-bar {background:transparent}
+#sample-progress:indeterminate::-moz-progress-bar {background:transparent}
+@media (prefers-reduced-motion:no-preference) {
+  #sample-progress:indeterminate {animation:reading 1.4s ease-in-out infinite alternate}
+  @keyframes reading {from {background-position:left} to {background-position:right}}
+}
 .problem {background:#32202c;border-color:#563342;color:#ffb9c4}
 .note {color:var(--warn)}
 #runs article+article {border-top:1px solid var(--line)}
@@ -313,7 +325,10 @@ form .actions {justify-content:flex-end}
 </div>
 <div role="alert" id="network" class="notice problem" hidden></div>
 <div role="alert" id="error" class="notice problem" hidden></div>
-<div role="status" id="busy" class="notice" hidden></div>
+<div id="busy" class="notice" hidden>
+  <div role="status" class="row"><span id="busy-title"></span><span id="load-counts" hidden></span></div>
+  <progress id="sample-progress" aria-label="Sample preparation" hidden></progress>
+</div>
 <div id="pretrain-status" class="row notice" hidden>
   <span id="pretrain-progress" role="status"></span>
   <progress aria-label="Pretraining micrographs" id="pretrain-bar"></progress>
@@ -833,6 +848,33 @@ function runCard(r,locked) {
   return el;
 }
 
+function showActivity(title,loading) {
+  $('busy').hidden=!title;
+  put('busy-title',title || '');
+  const bar=$('sample-progress');
+  bar.hidden=$('load-counts').hidden=!loading;
+  if (!loading) return;
+  const {loaded,previews,total}=loading;
+  const saved=loaded===null;
+  let label;
+  if (!total) {
+    label=saved?'Checking saved sample…':'Checking source…';
+    bar.removeAttribute('value');
+  } else {
+    // Each selected image is read once and then prepared for display.
+    // Keep one continuous bar across both passes, even with denoising and masks.
+    bar.max=saved?total:2*total;
+    bar.value=(loaded ?? 0)+previews;
+    const steps=[];
+    if (!saved) steps.push('Loaded '+count(loaded)+' / '+count(total));
+    steps.push('Previews '+count(previews)+' / '+count(total));
+    if (previews===total) steps.push('Opening…');
+    label=steps.join(' · ');
+  }
+  put('load-counts',label);
+  bar.setAttribute('aria-valuetext',label);
+}
+
 function render() {
   if (!state) return;
   const {sample:s,samples,connected,busy,runs} = state;
@@ -847,7 +889,7 @@ function render() {
   flag($('connection'),stale ? 'Connection lost' : showRelion ? 'RELION · '+state.relion :
     instance ? 'CryoSPARC · '+instance : connected ? 'CryoSPARC enabled' : 'Local mode',
     stale ? 'failed' : enabled ? 'active' : '');
-  show($('busy'),sending ? requestMessage : busy);
+  showActivity(sending ? requestMessage : busy,sending ? pendingLoad : state.loading);
   const run=state.pretraining;
   $('pretrain-status').hidden=!run;
   if (run) {
@@ -997,12 +1039,15 @@ function validSnapshot(mode) {
   return sampleKey(snapshot)===sampleKey(state.sample);
 }
 
+let pendingLoad=null;
 async function sync(payload=null,root=null) {
   if (sending) return;
   clearTimeout(timer);
   const token = ++request;
   if (payload) {
     sending = true;
+    pendingLoad=payload.action==='prepare' && !payload.pretrain ? {loaded:0} :
+      payload.action==='open' ? {loaded:null} : null;
     requestMessage = payload.pretrain ? 'Starting pretraining for '+payload.project+' / '+payload.job : payload.action==='prepare'
       ? 'Preparing review images for '+projectName(payload)+' / '+payload.job+' · Sample '+payload.name
       : payload.action==='open' ? 'Opening sample '+payload.name : 'Sending request…';
@@ -1069,6 +1114,7 @@ async function sync(payload=null,root=null) {
     if (token===request) {
       sending = false;
       render();
+      if (payload && state?.loading) $('busy').scrollIntoView({block:'nearest'});
       if (openAfterPretrain && !stale && !state?.busy) {
         const name=openAfterPretrain;
         openAfterPretrain=null;
@@ -1076,7 +1122,7 @@ async function sync(payload=null,root=null) {
           location.assign($('teach-yolo').href);
       }
       if (openIncoming && state && !stale) openTeachLink();
-      timer = setTimeout(() => sync(),document.hidden ? 6000 : 2000);
+      timer = setTimeout(() => sync(),document.hidden ? 6000 : state?.loading && !stale ? 400 : 2000);
     }
   }
 }

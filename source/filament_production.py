@@ -52,7 +52,7 @@ def _display(image, width, path):
     Image.fromarray(pixels).save(path, quality=94)
 
 
-def setup(sample, folder, *, input_kind, diameter, spacing, device='cpu'):
+def setup(sample, folder, *, input_kind, diameter, spacing, device='cpu', progress=None):
     """Prepare or verify a sample-local review. Width and spacing are in Å."""
     folder = Path(folder)
     if input_kind not in ('raw','denoised') or not sample.rows:
@@ -82,6 +82,8 @@ def setup(sample, folder, *, input_kind, diameter, spacing, device='cpu'):
     # Moving the entire sample after installation preserves the image links.
     with TemporaryDirectory(dir=folder.parent, prefix='.filament-') as tmp:
         stage = Path(tmp)
+        if progress is not None:
+            progress(0, len(sample.rows))
         for i, row in enumerate(sample.rows):
             a = local_plane(sample.data, row, input_kind)
             fields.append(dict(uid=row['uid'], shape=shape, psize=pixel,
@@ -94,6 +96,8 @@ def setup(sample, folder, *, input_kind, diameter, spacing, device='cpu'):
             else:
                 (stage/f'{i}.npy').symlink_to(os.path.relpath(plane, stage))
                 _display(a, width, stage/f'{i}.jpg')
+            if progress is not None:
+                progress(i+1, len(sample.rows))
         if existing:
             if json.loads((folder/'filaments.json').read_text()) != cfg:
                 raise ValueError('Filament review belongs to different images or settings')

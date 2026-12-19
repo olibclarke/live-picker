@@ -71,7 +71,7 @@ def supervised(image, labels, pix, mask):
 
 
 class Sample(Session):
-    def __init__(self, folder, device='cpu', steps=320, *, encoder_weights=None):
+    def __init__(self, folder, device='cpu', steps=320, *, encoder_weights=None, progress=None):
         from cs_bridge import validate_manifest, MAX_SAMPLE_IMAGES
         self.path = folder/'session.json'
         self.real = folder
@@ -126,6 +126,8 @@ class Sample(Session):
         digest = sha256((folder/'sample.json').read_bytes()+(data/'manifest.json').read_bytes())
         if self.config['input']=='denoised':
             self.denoised = []
+        if progress is not None:
+            progress(0, self.n)
         for i,item in enumerate(rows):
             raw = local_plane(data,item,'raw')
             digest.update(raw.tobytes())
@@ -142,6 +144,8 @@ class Sample(Session):
             if i in self.training_fields and item.get('mask'):
                 digest.update(local_plane(data,item,'mask').tobytes())
             self.inputs.append(binned_input(raw))
+            if progress is not None:
+                progress(i+1, self.n)
         self.identity = [RECIPE,digest.hexdigest()]
         if self.frozen:
             from encoders import SPECS

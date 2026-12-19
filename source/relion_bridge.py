@@ -370,7 +370,7 @@ def open_source(*, root, project, job, diameter, bin, limit=None):
 
 def export_subset(*, root, project, job, diameter, limit, training, offset=0,
                   mode='particle', spacing_A=None, folder=None, probe=False,
-                  gallery=False, selection=None, replace=None, exclude=None):
+                  gallery=False, selection=None, replace=None, exclude=None, progress=None):
     """Probe a job, preview selected images, or materialize a training sample."""
     if (type(limit) is not int or type(training) is not int or not 1 <= training <= limit <= cs.MAX_SAMPLE_IMAGES
             or mode not in ('particle', 'filament') or (gallery and not probe)
@@ -425,9 +425,13 @@ def export_subset(*, root, project, job, diameter, limit, training, offset=0,
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
         stage = Path(temp)
         (stage/'raw').mkdir()
+        if progress is not None:
+            progress(0, len(items))
         for i, item in enumerate(items):
             item['raw'] = f'raw/{i}.npy'
             np.save(stage/item['raw'], read(i))
+            if progress is not None:
+                progress(i+1, len(items))
         (stage/'manifest.json').write_text(json.dumps(manifest, allow_nan=False, indent=2)+'\n')
         stage.rename(dest)
     return manifest

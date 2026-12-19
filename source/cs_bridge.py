@@ -970,7 +970,7 @@ def open_source(project, job, *, bin=None, diameter=None, denoised=None, instanc
     return manifest, read
 
 
-def export(project, args):
+def export(project, args, *, progress=None):
     manifest, extras = prepare(project, args)
     items, factor = manifest["images"], manifest["bin"]
     review = manifest.get("review")
@@ -985,6 +985,8 @@ def export(project, args):
         original = not (getattr(args,'mode',None)=='filament' and 'denoised' in extras)
         for kind in ("raw", *extras):
             (stage/kind).mkdir()
+        if progress is not None:
+            progress(0, len(items))
         for idx, info in enumerate(items):
             key = info["uid"]
             # Review navigation uses the primary output's zero-based row, independent
@@ -1018,6 +1020,8 @@ def export(project, args):
                         usable += 1
                 info[kind] = f"{kind}/{idx}.npy"
                 np.save(stage/info[kind], plane)
+            if progress is not None:
+                progress(idx+1, len(items))
             print(f"{idx+1}/{len(items)}  {key}  {info['shape']}  {info['psize_A']:.4g} Å/px", flush=True)
         if review and "mask" in extras:
             review["mask_usable"] = usable
@@ -1035,7 +1039,7 @@ def export_subset(project, job, folder, *, bin=None, diameter=None, masks=None, 
                   denoised=None, references=None, refine_centres=False, instance_info=None,
                   project_dir=None, limit=None, offset=0, auto_denoised=False, auto_masks=False, training=None,
                   encoder="cnn", probe=False, mode='particle', spacing_A=None, match_training=False,
-                  gallery=False, selection=None, replace=None, exclude=None):
+                  gallery=False, selection=None, replace=None, exclude=None, progress=None):
     """Export in source order, prioritizing labelled images or replaying a reviewed selection.
 
     A gallery probe returns (review, rows, read). Each row identifies a zero-based
@@ -1043,6 +1047,7 @@ def export_subset(project, job, folder, *, bin=None, diameter=None, masks=None, 
     rows back as selection, with replace set to the slot indices to shuffle.
     The optional exclude list contains previously viewed source indices.
     An export validates and preserves the exact selected micrographs and order.
+    progress(done, total) counts complete micrographs including all requested planes.
     """
     if refine_centres and not references:
         raise ValueError("--refine-centres requires --references")
@@ -1079,7 +1084,7 @@ def export_subset(project, job, folder, *, bin=None, diameter=None, masks=None, 
         if gallery:
             return _gallery(controller,manifest,extras,args.project_dir)
         return manifest["review"]
-    return export(controller,args)
+    return export(controller,args,progress=progress)
 
 
 def validate_manifest(manifest, project):

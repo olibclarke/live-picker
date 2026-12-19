@@ -2,6 +2,7 @@
 """Coordinator for one private browser picker and its independent production worker."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from functools import partial
 from hashlib import sha256
 import json
 import math
@@ -174,10 +175,10 @@ def descriptor(folder, manifest, diameter, training, seed, fields, encoder='cnn'
     write_json(folder/'sample.json',cfg)
 
 
-def open_sample(folder,device,steps,weights):
+def open_sample(folder,device,steps,weights,*,progress=None):
     config = read_json(folder/'sample.json')
     if config.get('mode')!='filament':
-        return Sample(folder,device,steps,encoder_weights=weights)
+        return Sample(folder,device,steps,encoder_weights=weights,progress=progress)
     import filament_production
     data = folder/'data'
     m = read_json(data/'manifest.json')
@@ -190,7 +191,7 @@ def open_sample(folder,device,steps,weights):
          identity=['filament-sample-v1',digest.hexdigest()],encoder='filament',
          diameter=config['diameter_A'],psize=rows[0]['psize_A'],review_available=False)
     s.session = filament_production.setup(s,folder/'filaments',input_kind=config['input'],
-                                        diameter=s.diameter,spacing=config['spacing_A'],device=device)
+                                        diameter=s.diameter,spacing=config['spacing_A'],device=device,progress=progress)
     # Display the original CryoSPARC row without changing saved fit identities.
     s.session.source_fields = [dict(filename=Path(r['file']).name,**{
         key:r[key] for key in ('source_index','df1_A','df2_A') if key in r}) for r in rows]
@@ -224,6 +225,7 @@ class Hub:
         self.gallery = Gallery()
         self.defocus_lock = Lock()
         self.sample = self.busy = self.result = self.error = None
+        self.loading = None
         self.pretraining = None
         self.teaching = None
         self.runs = {}
@@ -337,6 +339,8 @@ class Hub:
             if resolved is None:
                 resolved = self.gallery.resolve(options['gallery'],params)
             extra['selection'] = resolved[0]
+        if folder is not None and self.loading is not None:
+            extra['progress'] = partial(self.load_progress,'loaded')
         try:
             if 'root' in params:
                 from relion_bridge import export_subset
@@ -383,7 +387,8 @@ class Hub:
                 manifest['root_id']=sha256(str(self.relion_root).encode()).hexdigest()
                 manifest['project_id']=sha256(str(resolved_project).encode()).hexdigest()
                 write_json(data/'manifest.json',manifest)
-            s = open_sample(stage,self.device,self.steps,self.encoder_weights)
+            s = open_sample(stage,self.device,self.steps,self.encoder_weights,
+                            progress=partial(self.load_progress,'previews'))
             if pretrained:
                 pretrained.attach(s)
             stage.rename(dest)
@@ -420,7 +425,8 @@ class Hub:
     def open(self,name):
         folder = self.root/name_of(name)
         self.check_encoder(read_json(folder/'sample.json').get('encoder','cnn'))
-        self.activate(open_sample(folder,self.device,self.steps,self.encoder_weights))
+        self.activate(open_sample(folder,self.device,self.steps,self.encoder_weights,
+                                  progress=partial(self.load_progress,'previews')))
         return 'Opened '+name
 
     def decorate(self,s,r):
@@ -479,15 +485,22 @@ class Hub:
             return dict(connected=self.connected,probe=sources,filament_mode=sources,
                         relion=self.relion_root.name if self.relion_root else None,
                         can_pretrain=self.connected,
-                        pretraining=self.pretraining.status() if self.pretraining else None,
+                        pretraining=self.pretraining.status() if self.pretraining else None,loading=self.loading,
                         auto_masks=self.connected,gallery=sources,max_sample_images=cs.MAX_SAMPLE_IMAGES,
                         web_url=self.web_url,samples=self.names(),sample=view,
                         encoders=encoders.available_encoders(self.encoder_weights),
                         busy=self.busy or ('Training model' if self.training() else None),
                         runs=[self.decorate(s,v) for v in reversed(list(self.runs.values()))],error=self.error,result=self.result)
 
-    def submit(self,title,func,*args):
+    def load_progress(self,field,done,total):
+        # Publish a new snapshot so a concurrent status response stays consistent.
+        with self.lock:
+            if self.loading is not None:
+                self.loading = {**self.loading,field:done,'total':total}
+
+    def submit(self,title,func,*args,loading=None):
         self.busy,self.error,self.result = title,None,None
+        self.loading = loading
         def work():
             result = error = None
             try:
@@ -497,6 +510,7 @@ class Hub:
             finally:
                 with self.lock:
                     self.result,self.error,self.busy = result,error,None
+                    self.loading = None
         self.jobs.submit(work)
 
     def update(self,folder,**changes):
@@ -1105,12 +1119,14 @@ class Hub:
                 if req.get('bridge')=='relion' and project=='.':
                     project=self.relion_root.name
                 title = f"Preparing review images for {project} / {job} · Sample {name_of(req['name'])}"
-                self.submit(title,self.install,req,None,resolved)
+                self.submit(title,self.install,req,None,resolved,
+                            loading=dict(loaded=0,previews=0,total=None))
             elif action=='open':
                 name = name_of(req['name'])
                 manifest = read_json(self.root/name/'data'/'manifest.json')
                 title = f"Opening {manifest['project']} / {manifest['job']}:{manifest['group']} · Sample {name}"
-                self.submit(title,self.open,name)
+                # Reopening saved samples skips the source download entirely.
+                self.submit(title,self.open,name,loading=dict(loaded=None,previews=0,total=None))
             elif not s:
                 raise ValueError('Open a sample first')
             elif action=='publish_relion':

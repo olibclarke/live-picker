@@ -42,8 +42,13 @@ class RelionHubTests(unittest.TestCase):
 
     def test_filament_sampling_and_reopen(self):
         hub=self.hub
-        hub.handle(dict(self.settings,action='prepare',mode='filament',spacing_A=31))
-        view=self.wait()['sample']
+        with patch.object(hub,'load_progress',wraps=hub.load_progress) as update:
+            hub.handle(dict(self.settings,action='prepare',mode='filament',spacing_A=31))
+            state=self.wait()
+        self.assertIsNone(state['loading'])
+        self.assertEqual([c.args for c in update.call_args_list],
+                         [(stage,i,3) for stage in ('loaded','previews') for i in range(4)])
+        view=state['sample']
         self.assertEqual(view['mode'],'filament')
         self.assertEqual(view['spacing_A'],31)
         self.assertEqual(view['job'],self.data.job)

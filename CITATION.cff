@@ -3,7 +3,7 @@ message: "Please cite Live Picker and include the release tag or commit you used
 type: software
 title: "Live Picker"
 repository-code: "https://github.com/olibclarke/live-picker"
-version: "0.4.0"
+version: "0.4.1"
 authors:
   - name: "Live Picker contributors"
 abstract: "Interactive single-particle detection and filament tracing in cryo-EM micrographs with CryoSPARC and RELION integration."
