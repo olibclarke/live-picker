@@ -264,7 +264,8 @@ def main():
     parser.add_argument("--socket", type=Path, help="Private Unix socket instead of TCP")
     parser.add_argument("--port", type=int, default=8769, help="Browser loopback port (default 8769)")
     parser.add_argument("--web-url", help="CryoSPARC web base URL for job links")
-    parser.add_argument("--device", choices=["cpu","cuda"], default="cpu")
+    parser.add_argument("--device", choices=["cpu","cuda","mps"],
+                        help="Defaults to MPS when available on Apple silicon with --relion or --offline, otherwise CPU.")
     browser = parser.add_mutually_exclusive_group()
     browser.add_argument("--open", action="store_true", help="Open the local browser (automatic with --setup)")
     browser.add_argument("--no-open", action="store_true", help="Print the picker URL without opening the browser")
@@ -324,6 +325,8 @@ def main():
         parser.error("Use Python 3.11 or later on macOS or Linux")
     if opts.socket and opts.open:
         parser.error("Use a forwarded browser with --socket. Omit --open.")
+    if opts.device == "mps" and (opts.server or not opts.offline):
+        parser.error("Use --device mps with --relion DIR or --offline on a local Mac. CryoSPARC GPU runs require a registered CUDA worker.")
     if not 1<=opts.port<=65535:
         parser.error("Choose a browser port in 1–65535")
     if opts.offline and (opts.configure or (opts.setup and not opts.relion_root) or opts.login or opts.test_connection):
@@ -377,8 +380,15 @@ def main():
         # Resolve local application imports exclusively from our runtime first.
         sys.path.insert(0,str(root))
         try:
+            # Setup may have replaced the interpreter. Probe only the PyTorch
+            # build in the environment that will actually run the picker.
+            import teach_yolo
+            try:
+                opts.device = teach_yolo.resolve_device(opts.device, local=opts.offline and not opts.server)
+            except ValueError as exc:
+                parser.error(str(exc))
             if opts.prepare_yolo or opts.setup:
-                import teach_yolo, filament_yolo
+                import filament_yolo
                 try:
                     if opts.setup:
                         print(f"Checking YOLO for {opts.device}…", flush=True)
@@ -412,7 +422,7 @@ def main():
                 if opts.relion_root:
                     import relion_bridge, relion_export, relion_job  # noqa: F401
                 import teach_app, teach_local, teach_production, teach_templates  # noqa: F401
-                import teach_yolo, yolo_production  # noqa: F401
+                import yolo_production  # noqa: F401
                 import species_joint, teach_joint, teach_species, pretrain_setup  # noqa: F401
                 if opts.device == "cuda" and not sample_app.torch.cuda.is_available():
                     parser.error("CUDA is unavailable in this environment.")

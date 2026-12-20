@@ -21,7 +21,7 @@ import torch.nn.functional as F
 
 import filament_cnn as cnn
 from filament_cnn import calibration, ridge, ridge_scores, save
-from teach_yolo import state_id
+from teach_yolo import device_error, state_id
 
 RECIPE = 'yolo11n-seg-p123-axis-v1'
 URL = 'https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n-seg.pt'
@@ -41,9 +41,9 @@ def weight_path():
 
 
 def availability(device='cpu'):
-    d = torch.device(device)
-    if d.type not in ('cpu','cuda') or (d.type=='cuda' and not torch.cuda.is_available()):
-        return False, 'Filament YOLO requires a CPU or available CUDA device.'
+    reason = device_error(device)
+    if reason:
+        return False, reason
     if not weight_path().is_file():
         return False, 'Run python live_picker.py --prepare-yolo to install the filament weights.'
     return True, ''

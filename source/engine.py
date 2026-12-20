@@ -14,9 +14,12 @@ def anchor_metric(features, seed):
     indices = [min(rows-1, max(0, round((y-OFFSET)/STRIDE)))*cols
                + min(cols-1, max(0, round((x-OFFSET)/STRIDE))) for x, y, _ in seed]
     f = features[0].reshape(-1, CHANNELS).index_select(0, torch.tensor(indices, device=features.device))
+    if f.device.type == 'mps':
+        # Metal has no float64. Only transfer the seed features for the inverse.
+        f = f.cpu()
     x = torch.cat((f.double(), torch.ones_like(f[:, :1])), 1)
     matrix = torch.eye(CHANNELS+1, device=f.device) + (10 / len(seed)) * (x.T @ x)
-    return torch.linalg.inv(matrix).float()
+    return torch.linalg.inv(matrix).float().to(features.device)
 
 
 def fit_head(features, base, edits, metric, reference=False, sigma=7.5, isolation=True):

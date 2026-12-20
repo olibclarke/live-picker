@@ -105,7 +105,8 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port',type=int,default=8782)
-    parser.add_argument('--device',choices=['cpu','cuda'],default='cpu')
+    parser.add_argument('--device',choices=['cpu','cuda','mps'],
+                        help='Uses MPS when available on Apple silicon, otherwise CPU.')
     parser.add_argument('--journals',type=Path)
     parser.add_argument('--open',action='store_true')
     parser.add_argument('--prepare-yolo',action='store_true',
@@ -116,6 +117,11 @@ def main():
     parser.add_argument('--diameter',type=float,help='Particle diameter in Å')
     parser.add_argument('--training',type=int,default=1,help='First N files in filename order')
     args = parser.parse_args()
+    from teach_yolo import resolve_device
+    try:
+        args.device = resolve_device(args.device, local=True)
+    except ValueError as exc:
+        parser.error(str(exc))
     os.umask(0o077)
     if args.prepare_yolo:
         from teach_yolo import prepare_weights

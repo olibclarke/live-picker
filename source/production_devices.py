@@ -18,6 +18,19 @@ import cs_bridge
 
 
 @dataclass(frozen=True)
+class MetalDevice:
+    """One local MPS device. Its UI id is never a CUDA or CryoSPARC slot."""
+    id: int = 0
+    name: str = 'Apple GPU'
+    label: str = 'Apple GPU · Metal (MPS)'
+    device: str = 'mps'
+
+    @property
+    def key(self):
+        return sha256(json.dumps(('mps', socket.gethostname())).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
 class Card:
     id: int  # Visible CUDA ordinal, never a scheduler or nvidia-smi index
     name: str
@@ -172,6 +185,13 @@ def _restricted(cards, targets):
 
 
 def inventory(device, connected, instance_info):
+    if torch.device(device).type == 'mps':
+        from teach_yolo import device_error
+        if connected:
+            raise ValueError('CryoSPARC GPU runs require a registered CUDA worker.')
+        if reason := device_error(device):
+            raise ValueError(reason)
+        return [MetalDevice()]
     if torch.device(device).type != 'cuda':
         return []
     try:

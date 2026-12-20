@@ -54,7 +54,7 @@ def fit_prototypes(positives,device):
     rng=np.random.default_rng(5029)
     nearest=(train-train[0]).square().sum(1)
     for _ in range(1,k):
-        prob=nearest.double().cpu().numpy()
+        prob=nearest.cpu().double().numpy()
         if prob.sum()<=1.e-10:break
         j=int(rng.choice(len(prob),p=prob/prob.sum()))
         ids.append(j)

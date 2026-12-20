@@ -13,7 +13,9 @@ import json
 import math
 import os
 from pathlib import Path
+import platform
 import secrets
+import sys
 from tempfile import TemporaryDirectory, NamedTemporaryFile
 from threading import RLock
 from time import perf_counter
@@ -78,10 +80,45 @@ def prepare_weights():
     return path
 
 
-def _requirements(device):
+def device_error(device):
+    """Shared device check for particle, joint and filament fits."""
     d=torch.device(device)
-    if d.type not in ('cpu','cuda') or (d.type=='cuda' and not torch.cuda.is_available()):
-        return 'YOLO requires a CPU or available CUDA device.'
+    if d.type=='mps':
+        if not torch.backends.mps.is_available():
+            return 'Metal (MPS) is unavailable. Use native Apple silicon Python with a recent PyTorch build or select --device cpu.'
+        try:
+            # Tile augmentation needs a private generator, even on machines
+            # where older torch builds can already run a Metal forward pass.
+            torch.Generator(device=d)
+        except (RuntimeError, TypeError, ValueError):
+            return 'This PyTorch build lacks MPS generators. Update PyTorch or select --device cpu.'
+    elif d.type not in ('cpu','cuda') or (d.type=='cuda' and not torch.cuda.is_available()):
+        return 'YOLO requires a CPU, an available CUDA device or Apple Metal (MPS).'
+    return ''
+
+
+def resolve_device(requested, *, local):
+    """Choose Metal only for a native, personal Mac process with working MPS."""
+    local = local and os.environ.get('LIVE_PICKER_SERVER_WORKER') != '1'
+    if requested == 'mps':
+        if not local:
+            raise ValueError('Metal is for local files and personal RELION projects. CryoSPARC GPU runs require a registered CUDA worker.')
+        if reason := device_error('mps'):
+            raise ValueError(reason)
+    if requested is not None:
+        return requested
+    if local and sys.platform == 'darwin' and platform.machine() == 'arm64':
+        reason = device_error('mps')
+        if not reason:
+            return 'mps'
+        print(f'Using CPU. {reason}', file=sys.stderr)
+    return 'cpu'
+
+
+def _requirements(device):
+    reason=device_error(device)
+    if reason:
+        return reason
     try:
         if version('ultralytics')==VERSION:
             return ''

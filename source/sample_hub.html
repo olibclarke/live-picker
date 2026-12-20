@@ -1899,7 +1899,7 @@ async function resumeDevices(r,payload) {
     const {gpus}=await choices('production_gpus');
     if (staged!==payload || !$('commit-dialog').open) return;
     if (!validSnapshot()) throw new Error('Sample changed. Reopen Resume.');
-    if (!gpus.length && !state.cuda) {
+    if (!gpus.length && !state.cuda && !state.mps) {
       show(note,'This picker uses the CPU. Existing picks will be kept. Remaining predictions may differ slightly.');
       gpuOption(options,{id:'cpu',label:'Resume on CPU'});
     } else {
@@ -1920,7 +1920,7 @@ function manage(r) {
   const payload = {action:pause ? 'pause' : 'resume',name:r.name};
   payload.sample = state.sample.name;
   const choose=!pause && ['yolo','filament'].includes(r.encoder) &&
-    (state.cuda || r.gpu_keys?.length || r.gpu_ids?.length || r.gpu_labels?.length);
+    (state.cuda || state.mps || r.gpu_keys?.length || r.gpu_ids?.length || r.gpu_labels?.length);
   if (!linked(r) && !choose) return sync(payload);
   snapshot = state.sample;
   const dest = [snapshot.project,r.workspace,r.cs_job].filter(Boolean).join(' / ');
@@ -2035,7 +2035,7 @@ let gpuProbe=null;
 const selectedGPUs=()=>[...$('gpu-options').querySelectorAll('input:checked')];
 function gpuSummary(){
   const n=selectedGPUs().length;
-  put('gpu-summary',n ? n+' selected' : 'Automatic (one device)');
+  put('gpu-summary',n ? n+' selected' : state?.mps ? 'Apple GPU (MPS)' : 'Automatic (one device)');
 }
 function resetGPUs(){
   gpuProbe=null;

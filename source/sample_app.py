@@ -252,7 +252,8 @@ def main(*,room_class=TeachingRoom,instance_info=None):
     p.add_argument('--port',type=int,default=8769)
     p.add_argument('--filaments',type=Path,help='Prepared local filament dataset and review journal')
     p.add_argument('--socket',type=Path,help='Private Unix socket for SSH forwarding from a remote installation')
-    p.add_argument('--device',choices=['cpu','cuda'],default='cpu')
+    p.add_argument('--device',choices=['cpu','cuda','mps'],
+                   help='Uses MPS when available on Apple silicon for local projects, otherwise CPU.')
     p.add_argument('--steps',type=int,default=320)
     p.add_argument('--encoder-packages',type=Path,help='Optional per-user directory with timm and safetensors')
     p.add_argument('--batch-size',type=int,default=4)
@@ -272,6 +273,11 @@ def main(*,room_class=TeachingRoom,instance_info=None):
     p.add_argument('--seed',action='store_true',help='Use the first image’s reference centres as seeds')
     p.add_argument('--open',action='store_true')
     a = p.parse_args()
+    from teach_yolo import resolve_device
+    try:
+        a.device = resolve_device(a.device, local=not a.cryosparc)
+    except ValueError as exc:
+        p.error(str(exc))
     if a.encoder_packages and a.encoder_packages.is_dir():
         # Keep the server's original Python packages first on the import path.
         sys.path.append(str(a.encoder_packages.expanduser().resolve()))

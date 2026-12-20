@@ -518,6 +518,7 @@ class Hub:
             sources=self.connected or self.relion_root is not None
             return dict(connected=self.connected,probe=sources,filament_mode=sources,
                         cuda=torch.device(self.device).type=='cuda',
+                        mps=torch.device(self.device).type=='mps',
                         relion=self.relion_root.name if self.relion_root else None,
                         can_pretrain=self.connected,
                         pretraining=self.pretraining.status() if self.pretraining else None,loading=self.loading,
@@ -736,7 +737,7 @@ class Hub:
                 saved = record.get('gpu_keys') if requested is None else None
                 if (requested is None and saved is None and
                         (record.get('gpu_ids') or record.get('gpu_labels') or
-                         (record['done'] and torch.device(self.device).type=='cuda'))):
+                         (record['done'] and torch.device(self.device).type in ('cuda','mps')))):
                     raise ValueError('This run predates GPU identity checks. Choose devices again in Resume.')
                 cards = production_devices.select(self.device,self.connected and not is_relion(s),
                                                   self.info,requested or None,saved=saved)
@@ -1221,8 +1222,8 @@ class Hub:
                 if 'gpu_ids' in req:
                     production_devices.validate(req['gpu_ids'])
                     target = req.get('encoder') if action=='launch' else self.runs[folder.name].get('encoder')
-                    if target not in ('yolo','filament') or torch.device(self.device).type!='cuda':
-                        raise ValueError('GPU selection requires a CUDA YOLO run.')
+                    if target not in ('yolo','filament') or torch.device(self.device).type not in ('cuda','mps'):
+                        raise ValueError('GPU selection requires a GPU-enabled YOLO run.')
                 if action=='launch':
                     view = self.status()['sample']
                     encoder = req.get('encoder',s.encoder)

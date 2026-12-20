@@ -296,7 +296,9 @@ def memory_plan(meta, items, devices, batch_size, readers):
     # The reader may hold a full native MRC and a resampling buffer. Current
     # and upcoming batches can each retain a binned and a resized plane.
     host = y._host_free()
-    workspace = 0 if devices else y.grid_bytes([grid],training=False)
+    # On Apple silicon, Metal and the image reader share system memory.
+    dedicated = devices and all(torch.device(d).type == 'cuda' for d in devices)
+    workspace = 0 if dedicated else y.grid_bytes([grid],training=False)
     scratch = 8 * max(math.prod(item['native_shape']),math.prod(grid))
     plane = 4 * (math.prod(shape)+math.prod(grid))
     count = max(1,len(devices))

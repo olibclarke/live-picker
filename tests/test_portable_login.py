@@ -185,7 +185,7 @@ class SetupTests(unittest.TestCase):
     def test_no_setup_during_offline_or_local_checks(self):
         for args in [["--setup","--check"],["--setup","--offline"],["--login","--check"],
                      ["--login","--instance-info","x"],["--instance-info","missing.json","--setup"],
-                     ["--test-connection","--offline"]]:
+                     ["--test-connection","--offline"],["--setup","--device","mps"]]:
             with (self.subTest(args=args), patch.object(sys,"argv",["live_picker.py",*args]),
                   patch("sys.stderr",io.StringIO()), patch.object(launcher,"setup_environment") as setup,
                   self.assertRaises(SystemExit)):

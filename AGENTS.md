@@ -12,7 +12,7 @@ Use the [README](README.md) for personal use and [SERVER.md](SERVER.md) for a sh
 ## Install and launch
 
 1. Use `python3 source/portable_picker.py` from the repository, or download the launcher and `SHA256SUMS` from the same [GitHub release](https://github.com/olibclarke/live-picker/releases). Check the launcher's SHA-256 before running it. Keep the first setup online for dependencies and both YOLO checkpoints.
-2. Follow the documented command for the chosen mode. Keep `--setup` on subsequent launches. Add `--device cuda` for an NVIDIA GPU. A quiet dependency install can take several minutes.
+2. Follow the documented command for the chosen mode. Keep `--setup` on subsequent launches. Add `--device cuda` for an NVIDIA GPU. Local files and personal RELION projects on Apple silicon select Metal automatically when supported. Preserve explicit device choices. A quiet dependency install can take several minutes.
 3. Personal mode stays on loopback. For shared use, verify the CryoSPARC 5.1.x API address, browser URL, approved network ranges and service account. Use HTTPS with a trusted certificate. Use direct lab HTTP only on an explicitly trusted network with the operator's agreement. A 403 calls for checking the client address and allowlist. Never silently broaden access.
 4. Have users enter credentials in their browser or terminal. Never collect passwords, print tokens, or copy account files into a checkout. Enable shared RELION access or self-registration only when requested. Every signed-in user can read the shared RELION folder.
 

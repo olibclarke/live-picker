@@ -219,15 +219,19 @@ class AsyncBatchTests(unittest.TestCase):
 
     def test_memory_budget_limits_parallel_reads_before_first_plane(self):
         fields = [dict(shape=[2048,2048],native_shape=[8192,8192])]*8
-        def plan(available):
+        def plan(available, device='cuda:2'):
             with (patch.object(teach_yolo,'_host_free',return_value=available*2**20),
                   patch.object(teach_yolo,'_cuda_free',return_value=8*2**30)):
-                return yolo_production.memory_plan(dict(diameter_px=72), fields,['cuda:2'],4,4)
+                return yolo_production.memory_plan(dict(diameter_px=72), fields,[device],4,4)
         self.assertEqual(plan(8192),(4,4,True))
         self.assertEqual(plan(900),(1,1,True))
         self.assertEqual(plan(630),(1,1,False))
         with self.assertRaisesRegex(ValueError,'host memory'):
             plan(350)
+        # Metal staging and the network workspace compete for unified memory.
+        self.assertEqual(plan(8192,'mps'),(4,4,True))
+        with self.assertRaisesRegex(ValueError,'host memory'):
+            plan(1250,'mps')
 
     def test_hub_launch_stages_frozen_detector_on_real_mrc_input(self):
         # Exercise the browser launch handler, full-source read, actual model

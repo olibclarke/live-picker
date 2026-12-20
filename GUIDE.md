@@ -185,6 +185,18 @@ python source/teach_app.py --folder /path/to/images --pixel-size 1.1 --diameter 
 
 Use `--training N` for the first N files in filename order. The default is one. This mode saves labels locally and has no connected batch actions.
 
+### Apple silicon
+
+On Apple silicon, the local folder command above and personal RELION launches automatically use the Mac GPU through PyTorch Metal (MPS) for YOLO training and inference. The first fit can take extra time to compile GPU operations.
+
+```sh
+python3 source/portable_picker.py --setup --relion /path/to/project
+```
+
+If PyTorch lacks the required Metal support at startup, Live Picker warns you and uses CPU. Add `--device cpu` to force CPU or `--device mps` to require Metal. In an environment with the weights installed, run `python3 source/portable_picker.py --offline --check` to verify both models on the selected device. Metal uses unified memory, so reduce the sample size if memory runs low.
+
+Connected CryoSPARC jobs still use CPU or registered CUDA devices. Opening a remote picker in a Mac browser leaves the computation on the server.
+
 ## Preview and production speed
 
 After you add labels to a fitted model, a **Provisional** overlay can appear while YOLO refits. These suggestions may change. Only the full fit can be saved or used for production. It starts from the original weights or your selected starting model.

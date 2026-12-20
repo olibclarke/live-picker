@@ -28,7 +28,9 @@ After **Accept 3**, the training image goes from **10 to 19 suggestions** at a f
 | [CryoSPARC 5.1](GUIDE.md#cryosparc-compatibility) | `python3 source/portable_picker.py --setup` |
 | [RELION 4 or 5](GUIDE.md#relion) | `python3 source/portable_picker.py --setup --relion /path/to/project` |
 
-For a single-file installation, [download live_picker.py](https://github.com/olibclarke/live-picker/releases/latest/download/live_picker.py) and substitute `live_picker.py` for `source/portable_picker.py`. Add `--device cuda` for an NVIDIA GPU. The default is CPU. Setup installs dependencies in a private environment and verifies the pretrained weights.
+For a single-file installation, [download live_picker.py](https://github.com/olibclarke/live-picker/releases/latest/download/live_picker.py) and substitute `live_picker.py` for `source/portable_picker.py`. Setup installs dependencies in a private environment and verifies the pretrained weights.
+
+On [Apple silicon](GUIDE.md#apple-silicon), local files and personal RELION projects use the Mac GPU automatically when Metal (MPS) is available. Add `--device cpu` to force CPU. Other launches default to CPU. Use `--device cuda` for an NVIDIA GPU.
 
 Keep the terminal open and visit [the local picker](http://127.0.0.1:8769/). Repeat the same command to reopen it. Keep personal mode private. For remote use, see [SSH access](GUIDE.md#remote-host-over-ssh).
 
