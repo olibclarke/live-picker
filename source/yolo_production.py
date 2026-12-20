@@ -317,7 +317,7 @@ def memory_plan(meta, items, devices, batch_size, readers):
     return batch_size,readers,prefetch
 
 
-def load(folder, meta, device, *, min_score_gap=None, score_gap_power=False):
+def load(folder, meta, device, *, min_score_gap=None, score_gap_power=False, bind_coreml=None):
     """Restore only numeric tensors from the snapshot, using the known detector architecture."""
     import teach_yolo
 
@@ -356,6 +356,13 @@ def load(folder, meta, device, *, min_score_gap=None, score_gap_power=False):
                 raise ValueError('Unexpected ranking factors.')
 
     mixed = meta.get('mixed', False)
+    forward = {}
+    if bind_coreml is not None:
+        if (torch.device(device).type != 'mps' or mixed or species or ranker is not None
+                or hasattr(net, 'rejection_projection')):
+            raise ValueError('This detector needs its original PyTorch inference path.')
+        # Bind only after the entire frozen checkpoint has passed validation.
+        forward['tile_predictor'] = bind_coreml(meta['model_id'], net)
 
     def native_points(selected):
         # Teach uses continuous corner coordinates. The native batch writer
@@ -368,7 +375,7 @@ def load(folder, meta, device, *, min_score_gap=None, score_gap_power=False):
 
     def predict_deferred(a, threshold, resized, *, exposure_uid):
         nms = teach_yolo.predict(net, a, diameter, min_score=threshold, mixed=mixed,
-                                 resized=resized, defer_nms=True)
+                                 resized=resized, defer_nms=True, **forward)
         return lambda: native_points(nms())
 
     @torch.inference_mode()
@@ -395,7 +402,7 @@ def load(folder, meta, device, *, min_score_gap=None, score_gap_power=False):
             if gap is not None:
                 rows = rows[(rows[:, 3] > 0) & (rows[:, 3] >= gap), :3]
             return [dict(x=float(x)-.5,y=float(y)-.5,score=float(score)) for x,y,score in rows]
-        selected=teach_yolo.predict(net,a,diameter,min_score=threshold,mixed=mixed)
+        selected=teach_yolo.predict(net,a,diameter,min_score=threshold,mixed=mixed,**forward)
         if ranker:
             selected=ranker.apply(a,selected)
         return native_points(selected)

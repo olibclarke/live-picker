@@ -361,6 +361,8 @@ def main(*,room_class=TeachingRoom,instance_info=None):
                 hub.paused.set()
     finally:
         hub.jobs.shutdown()
+        if hub.neural_engine:
+            hub.neural_engine.close()
         if a.socket:
             a.socket.unlink(missing_ok=True)
 

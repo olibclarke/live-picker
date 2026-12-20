@@ -59,7 +59,7 @@ def _compatible_environment(env, expected, platform_id):
         return False
 
 
-def setup_environment(data, version, *, lab_http=False):
+def setup_environment(data, version, *, lab_http=False, device=None):
     """Install into a fresh private directory, keeping existing environments intact."""
     import fcntl
     import platform
@@ -78,6 +78,13 @@ def setup_environment(data, version, *, lab_http=False):
                     "mrcfile>=1.5,<2", "ultralytics==8.3.228"]
     if version:
         requirements.append(f"cryosparc-tools~={version}.0")
+    elif (sys.platform == "darwin" and device != "cpu"
+          and os.environ.get("LIVE_PICKER_NEURAL_ENGINE") != "0"
+          and int(platform.mac_ver()[0].split('.')[0] or 0) >= 14):
+        # Core ML 9's Torch frontend casts one-element arrays to scalars.
+        # NumPy 2.4 removed support for that conversion.
+        requirements[0] = "numpy>=1.26,<2.4"
+        requirements.append("coremltools==9.0")
     if lab_http:
         requirements.append("PyNaCl>=1.6,<2")
     expected = "\n".join(requirements)
@@ -110,8 +117,10 @@ def setup_environment(data, version, *, lab_http=False):
                                 "install", "--quiet", *requirements], check=True)
                 subprocess.run([python, "-I", "-m", "pip", "--disable-pip-version-check", "check"], check=True)
             except subprocess.CalledProcessError:
+                hint = (" To install without Core ML, set LIVE_PICKER_NEURAL_ENGINE=0."
+                        if "coremltools==9.0" in requirements else "")
                 raise ValueError("Installation failed. Check Python venv, network access, disk space "
-                                 "and the server version, then repeat --setup.") from None
+                                 "and the server version, then repeat --setup." + hint) from None
             (env/".picker-requirements").write_text(expected)
             if not _compatible_environment(env,expected,platform_id):
                 raise ValueError("Could not verify the new Python environment. Check the interpreter and filesystem.")
@@ -373,7 +382,8 @@ def main():
         parser.error("Cannot find the specified --instance-info file.")
     if opts.setup:
         try:
-            setup_environment(data, None if opts.offline else (opts.cs_version or "5.1"), lab_http=opts.lab_http)
+            setup_environment(data, None if opts.offline else (opts.cs_version or "5.1"),
+                              lab_http=opts.lab_http, device=opts.device)
         except (ValueError, OSError) as exc:
             parser.error(str(exc))
     with application() as root:

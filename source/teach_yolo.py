@@ -960,7 +960,8 @@ def _nms(candidates,spacing,limit=None):
 
 
 @torch.inference_mode()
-def predict(net,plane,diameter_px,*,limit=None,min_score=None,resized=None,defer_nms=False,mixed=None):
+def predict(net,plane,diameter_px,*,limit=None,min_score=None,resized=None,defer_nms=False,mixed=None,
+            tile_predictor=None):
     """Decode one plane on the selected particle grid, returning Teach centers."""
     old_h,old_w=plane.shape
     (h,w),(sx,sy)=geometry(plane.shape,diameter_px)
@@ -980,8 +981,12 @@ def predict(net,plane,diameter_px,*,limit=None,min_score=None,resized=None,defer
     for start in range(0,len(windows),24):
         group=windows[start:start+24]
         tiles=torch.stack([channels[:,y:y+SIDE,x:x+SIDE] for x,y,*_ in group])
-        tiles=tiles.contiguous(memory_format=torch.channels_last)
-        raw=_run_model(net,tiles,mixed=True) if mixed and device.type=='cuda' else _run_model(net,tiles)
+        if tile_predictor is not None:
+            # The Core ML input buffer is contiguous NCHW.
+            raw=tile_predictor(tiles)
+        else:
+            tiles=tiles.contiguous(memory_format=torch.channels_last)
+            raw=_run_model(net,tiles,mixed=True) if mixed and device.type=='cuda' else _run_model(net,tiles)
         if compact:
             # Keep original tile and anchor order, including tied scores.
             parts.append(raw[:,[0,1,4]].transpose(1,2))

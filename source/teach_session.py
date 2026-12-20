@@ -275,6 +275,7 @@ class TeachingSession:
         self.preview_unet = None
         self.preview_template = None
         self.preview_yolo = None
+        self.neural_engine = None
         # Keep the quick preview and both checkpoints while a grouped edit
         # from any of those overlays may still be in flight.
         self.proposals = deque(maxlen=3)
@@ -588,6 +589,8 @@ class TeachingSession:
             self.preview_unet = None
             self.preview_template = None
             self.preview_yolo = None
+            if self.neural_engine:
+                self.neural_engine.invalidate()
             if previous_species!=self.species:
                 # Do not reuse a worker or paused overlay across channel changes.
                 self.engines.pop('C',None)
@@ -697,6 +700,8 @@ class TeachingSession:
             self.review_snapshot = None
             self.proposals.clear()
             self.preview_unet = self.preview_template = self.preview_yolo = None
+            if self.neural_engine:
+                self.neural_engine.invalidate()
         self.active_engine = engine
         return kind,engine,field,highpass,count,ranking
 
@@ -788,6 +793,8 @@ class TeachingSession:
 
     def prepare_yolo(self,key,start,ranking):
         import teach_yolo
+        if self.neural_engine and not self.species:
+            self.neural_engine.prime()
         worker = self.engines.get('C')
         if worker is None:
             if self.species:
@@ -975,6 +982,8 @@ class TeachingSession:
                     counts[mark.get('species',0)] += 1
             self.preview_yolo.update(species=deepcopy(self.species),species_counts=counts,
                                      ranking_available=False)
+        elif self.neural_engine:
+            self.neural_engine.review(info['model_id'], self.engines['C'].get_model(info['model_id']))
         return dict(sample=self.source.name,engine=engine,input=kind,version=self.version,field=field,
                     pu_count=None,ms=(perf_counter()-start)*1000,info=info,picks=picks)
 
@@ -1020,6 +1029,7 @@ class TeachingRoom:
             if self.owner is not s:
                 library = ModelLibrary(getattr(self.hub,'root',s.real.parent)/'.models')
                 self.current = TeachingSession(hub_source(s),getattr(s,'device',self.device),library=library)
+                self.current.neural_engine = getattr(self.hub, 'neural_engine', None)
                 self.owner = s
         else:
             if not isinstance(name,str) or (name not in self.studies and name not in self.locals):

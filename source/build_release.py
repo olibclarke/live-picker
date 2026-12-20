@@ -12,6 +12,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = """
 app batch_runner fast_crops cryosparc_masks cs_bridge encoders engine hard_negative isolation
+neural_engine metal_worker metal_export
 relion_star relion_bridge relion_export relion_job relion_accounts
 model model_library model_http picker_login real_metrics real_picker sample_app sample_gallery sample_hub
 sample_model target_similarity teach_app teach_display teach_local teach_session
@@ -26,6 +27,7 @@ server_auth server_ui server_mode server_workers server_proxy gpu_scheduler prod
 PAGES = ["sample_hub.html", "review.html", "teach_review.html", "filament_review.html", "server_login.html"]
 LOGIN_ART = ["login_ryr1.webp", "login_stomatin.webp", "login_vault.webp"]
 TESTS = """
+neural_engine metal_worker metal_export metal_ui
 cs_projects relion_bridge relion_export relion_hub relion_job relion_accounts shared_relion
 batch_runner async_batch fast_crops picker_speed cs_bridge cryosparc_masks portable_login teach_display teach_accept teach_local teach_yolo teach_similarity pretrain_source teach_pretrain pretrain_setup
 teach_browser yolo_session filament_yolo filament_join filament_geometry filament_metadata filament_metrics

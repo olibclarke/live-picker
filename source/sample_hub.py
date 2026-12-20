@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Coordinator for one private browser picker and its independent production worker."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from functools import partial
 from hashlib import sha256
 import json
@@ -20,6 +20,7 @@ import torch
 import batch_runner
 import gpu_scheduler
 import production_devices
+import neural_engine
 import cs_bridge as cs
 from sample_gallery import Gallery
 import encoders
@@ -220,6 +221,7 @@ class Hub:
         self.root = root
         self.root.mkdir(exist_ok=True,parents=True,mode=0o700)
         self.device,self.steps,self.connected = device,steps,connected
+        self.neural_engine = neural_engine.local_engine(root, device, connected)
         self.batch_size,self.info = batch_size,instance_info
         self.relion_root = Path(relion_root).expanduser().resolve() if relion_root else None
         if self.relion_root and (not self.relion_root.is_dir() or not self.relion_root.name):
@@ -452,6 +454,8 @@ class Hub:
                 s.relion_warning=self.relion_warning(s)
             s.pretraining = (read_json(s.real/'pretrain.json') if (s.real/'pretrain.json').is_file() else None)
             write_json(self.root/'.active',s.real.name)
+            if self.neural_engine:
+                self.neural_engine.invalidate()
             self.sample,self.runs = s,runs
             self.device = s.device
 
@@ -505,6 +509,8 @@ class Hub:
                                 yolo_export_threshold=YOLO_EXPORT_THRESHOLD,
                                 pretraining=getattr(s,'pretraining',None),
                                 yolo_available=available, yolo_reason=reason)
+                    if self.neural_engine and view['yolo'] and not view['yolo'].get('species'):
+                        view['neural_engine'] = self.neural_engine.status(view['yolo']['model_id'])
                     view.update(masks=m.get('sources',{}).get('mask'),
                                 mask_usable=review.get('mask_usable'),mask_warnings=review.get('mask_warnings',[]))
                     view.update(overlap=bool(overlap_profile(s)),min_threshold=s.min_threshold,
@@ -570,6 +576,11 @@ class Hub:
         else:
             self.check_encoder(s.encoder)
         limit = req.get('limit')
+        if 'neural_engine' in req and type(req['neural_engine']) is not bool:
+            raise ValueError('Invalid Neural Engine preference.')
+        # Capture readiness at launch, before copying the frozen model to disk.
+        status = (self.neural_engine.status(req['model_id'])
+                  if self.neural_engine and req.get('encoder')=='yolo' and req.get('model_id') else None)
         if limit is not None and (type(limit)!=int or limit<1 or not (self.connected or is_relion(s))):
             raise ValueError('Use a positive image count for a limited run')
         profile=None if teach or filament else overlap_profile(s)
@@ -648,6 +659,18 @@ class Hub:
                 cfg.update(encoder='filament',filament=model,**axes)
             elif teach:
                 cfg.update(encoder=record['encoder'],teach=model)
+                if status and not model.get('species'):
+                    # Freeze the execution path with the reviewed model. A run started
+                    # during preparation must stay on Metal, including after resume.
+                    prefer = req.get('neural_engine', True)
+                    use_coreml = prefer and not model.get('ranking') and not model.get('mixed') and status['state']=='ready'
+                    cfg['neural_engine'] = use_coreml
+                    record['prefer_neural_engine'] = prefer
+                    if use_coreml:
+                        record['inference_label'] = neural_engine.CORE
+                    if prefer and not use_coreml and not model.get('ranking'):
+                        record['inference_note'] = ('Core ML was still preparing at launch.'
+                                                    if status['state']=='preparing' else status['message'])
                 if gap is not None:
                     cfg['min_score_gap'] = record['min_score_gap'] = gap
                 if record.get('score_gap_power'):
@@ -664,6 +687,7 @@ class Hub:
 
     def batch(self,s,folder,requested=None):
         record = self.runs[folder.name]
+        resources = ExitStack()
         try:
             cfg = read_json(folder/'config.json')
             encoder = cfg.get('encoder','cnn')
@@ -673,6 +697,10 @@ class Hub:
                 raise ValueError('Model or sample changed since this run was created')
             if gap_power is not record.get('score_gap_power',False):
                 raise ValueError('Local Power settings changed since this run was created.')
+            coreml = cfg.get('neural_engine', False)
+            if coreml and (encoder!='yolo' or not self.neural_engine or self.neural_engine.issue
+                           or self.connected or torch.device(self.device).type!='mps'):
+                raise ValueError('This run started on the Neural Engine. Resume with Core ML enabled on the Mac or start a new run.')
             training = frozen_training(folder,cfg)
             kind = 'denoised' if cfg['denoised'] else 'raw'
             if encoder=='filament':
@@ -729,9 +757,12 @@ class Hub:
                         return filament_production.load(folder,model,device,keep_curve=is_relion(s))
                 else:
                     import yolo_production
+                    def bind(mid, net):
+                        return resources.enter_context(self.neural_engine.production(mid, net))
                     def restore(device):
                         return yolo_production.load(folder,model,device,
-                            min_score_gap=cfg.get('min_score_gap'),score_gap_power=gap_power)
+                            min_score_gap=cfg.get('min_score_gap'),score_gap_power=gap_power,
+                            **({'bind_coreml':bind} if coreml else {}))
                 # Re-query the local worker on every launch/resume, including
                 # automatic single GPU. Never trust a cached or browser list.
                 saved = record.get('gpu_keys') if requested is None else None
@@ -851,6 +882,8 @@ class Hub:
         except Exception as exc:
             self.update(folder,status='failed',error=str(exc))
             raise
+        finally:
+            resources.close()
 
     @staticmethod
     def model_log(cfg):
@@ -1269,6 +1302,8 @@ class Hub:
                         if encoder=='yolo':
                             # A repeated launch must respect the frozen score mapping and cutoff.
                             saved = self.runs.get(folder.name,{})
+                            if saved and 'neural_engine' in req and 'prefer_neural_engine' in saved:
+                                filters['prefer_neural_engine'] = req['neural_engine']
                             if 'threshold' not in req:
                                 req = dict(req,threshold=saved.get('threshold',YOLO_EXPORT_THRESHOLD))
                             import yolo_production

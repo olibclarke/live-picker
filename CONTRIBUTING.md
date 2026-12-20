@@ -19,6 +19,8 @@ The tests use generated data and simulated CryoSPARC controllers. No CryoSPARC a
 
 On Apple silicon with both checkpoints installed, run `python source/portable_picker.py --offline --check` to verify automatic Metal selection. Repeat with `--device cpu` to check the override.
 
+On macOS 14 or later, install `python -m pip install 'coremltools==9.0' 'numpy<2.4'` in the test environment. Run `LIVE_PICKER_TEST_ANE=1 PYTHONPATH=source:tests python -m unittest test_neural_engine` to exercise Core ML preparation, cache reuse and pause/resume on a temporary RELION project.
+
 To check browser behavior during delayed and failed saves, install the optional Python package `playwright` and run `LIVE_PICKER_TEST_BROWSER=chrome PYTHONPATH=source:tests python -m unittest test_teach_browser` with Chrome installed.
 
 Edit the files under `source/`. The portable launcher uses the same code and HTML as the checkout. When adding a required file, include it in the manifest in `source/build_release.py`. The builder embeds the exact source, tests, notices and build instructions in the single-file launcher. The browser offers this source to users. Keep the offer available in deployments and include all changes needed to build and run your version.

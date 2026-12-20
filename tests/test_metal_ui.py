@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Local production controls on synthetic hub data, independent of Apple hardware."""
+import os
+from pathlib import Path
+import unittest
+
+
+@unittest.skipUnless(os.getenv('LIVE_PICKER_TEST_BROWSER'), 'Requires Playwright and Chrome')
+class MetalUITests(unittest.TestCase):
+    def setUp(self):
+        from playwright.sync_api import sync_playwright
+        self.status = dict(state='preparing', message='Preparing in the background.')
+        model = dict(version=1, model_id='abc', input='raw', diameter=150, ranking='J',
+                     positives=3, negatives=0, fields=1)
+        self.sample = dict(name='demo', project='demo', job='CtfFind/job001', bridge='relion',
+                           source_available=True, yolo=model, yolo_available=True, diameter_A=150,
+                           yolo_export_threshold=.1, neural_engine=self.status)
+        self.hub = dict(sample=self.sample, samples=['demo'], mps=True, runs=[], relion='demo')
+        self.launches = []
+        self.errors = []
+        pw = sync_playwright().start()
+        self.addCleanup(pw.stop)
+        browser = pw.chromium.launch(channel=os.environ['LIVE_PICKER_TEST_BROWSER'])
+        self.addCleanup(browser.close)
+        self.page = browser.new_page()
+        self.page.set_default_timeout(5000)
+        self.page.on('pageerror',lambda error:self.errors.append(str(error)))
+        self.page.route('**/*',self.respond)
+        self.page.goto('http://picker.invalid/')
+        self.option = self.page.locator('#run-neural-engine')
+
+    def respond(self,route):
+        if route.request.url=='http://picker.invalid/':
+            return route.fulfill(path=Path(__file__).resolve().parents[1]/'source'/'sample_hub.html',
+                                 content_type='text/html')
+        if route.request.url!='http://picker.invalid/api/hub':
+            return route.abort()
+        if route.request.method=='POST':
+            body = route.request.post_data_json
+            if body['action']=='relion_jobs':
+                return route.fulfill(json=dict(jobs=[]))
+            if body['action']=='launch':
+                self.launches.append(body)
+        route.fulfill(json=self.hub)
+
+    def launch(self):
+        self.page.click('#launch')
+        self.page.wait_for_selector('#launch-dialog',state='hidden')
+        self.assertFalse(self.errors)
+        return self.launches[-1]
+
+    def test_preparation_updates_open_dialog_and_respects_opt_out(self):
+        page = self.page
+        page.click('#new-yolo-run')
+        self.assertTrue(self.option.is_checked())
+        self.assertIn('Preparing',page.inner_text('#neural-engine-note'))
+        page.fill('#run-threshold','0.23')
+        self.status.update(state='ready',message='Ready.')
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        page.wait_for_function("document.querySelector('#neural-engine-note').textContent.includes('Ready.')")
+        page.check('#run-ranking')
+        self.assertTrue(self.option.is_disabled())
+        self.assertFalse(self.option.is_checked())
+        page.uncheck('#run-ranking')
+        self.assertTrue(self.option.is_checked())
+        payload=self.launch()
+        self.assertIs(payload['neural_engine'],True)
+        self.assertEqual(payload['threshold'],.23)
+        page.click('#new-yolo-run')
+        self.option.uncheck()
+        page.check('#run-ranking')
+        page.uncheck('#run-ranking')
+        self.assertIs(self.launch()['neural_engine'],False)
+        page.click('#new-yolo-run')
+        page.check('#run-ranking')
+        payload = self.launch()
+        self.assertIs(payload['neural_engine'],False)
+        self.assertEqual(payload['ranking'],'combined')
+
+    def test_fallback_run_and_unrelated_models(self):
+        page = self.page
+        self.status.update(state='unavailable',message='Metal required.')
+        self.hub['runs']=[dict(name='test',status='completed',encoder='yolo',input='raw',threshold=.1,
+                               gpu_labels=['Apple GPU · Metal (MPS)'], inference_label='Apple GPU · Metal (MPS)',
+                               inference_note='Metal required.')]
+        page.reload()
+        page.click('#new-yolo-run')
+        self.assertTrue(self.option.is_disabled())
+        self.assertIn('Metal required.',page.inner_text('#neural-engine-note'))
+        self.assertIs(self.launch()['neural_engine'],False)
+        self.assertEqual(page.inner_text('#runs').count('Apple GPU'),1)
+        self.assertIn('Metal required.',page.inner_text('#runs'))
+        self.status.update(state='ready',message='Ready.')
+        self.sample['yolo'].update(species=[dict(name='a',diameter_A=150),dict(name='b',diameter_A=250)],
+                                   species_counts=[2,1])
+        page.reload()
+        page.click('#new-yolo-run')
+        self.assertTrue(self.option.is_hidden())
+        self.assertNotIn('neural_engine',self.launch())
+
+    def test_other_devices_preserve_existing_launch(self):
+        del self.sample['neural_engine']
+        self.hub.update(mps=False,cuda=True)
+        self.page.reload()
+        self.page.click('#new-yolo-run')
+        self.assertTrue(self.option.is_hidden())
+        self.assertNotIn('neural_engine',self.launch())

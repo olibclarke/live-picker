@@ -26,6 +26,8 @@ The sign-in page uses original surface renderings of three public cryo-EM maps. 
 
 Live Picker is licensed under the [GNU Affero General Public License, version 3 only](LICENSE). Third-party components retain their respective licenses and copyright notices. The distribution ships the integration code. Setup obtains the dependencies and pretrained models separately.
 
+Optional Neural Engine inference on Apple silicon uses [Apple Core ML Tools 9.0](https://github.com/apple/coremltools/tree/9.0) under the [BSD license](https://github.com/apple/coremltools/blob/9.0/LICENSE.txt).
+
 ## YOLO
 
 The single-particle engine uses the [Ultralytics 8.3.228 Python package](https://pypi.org/project/ultralytics/8.3.228/) and YOLO11n detector. For filaments, Live Picker loads the first five layers of YOLO11n-seg and converts them to numeric arrays for the centreline and orientation model. Credit for YOLO11 and its pretrained weights belongs to Ultralytics and its contributors.

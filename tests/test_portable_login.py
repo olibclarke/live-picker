@@ -214,7 +214,18 @@ class SetupTests(unittest.TestCase):
             for minor,cmd in zip(["5.1","5.0"],commands):
                 self.assertIn("cryosparc-tools~="+minor+".0",cmd)
                 self.assertIn("ultralytics==8.3.228",cmd)
+                self.assertNotIn("coremltools==9.0",cmd)
                 self.assertTrue(Path(cmd[0]).is_relative_to(tmp))
+            with (patch.object(sys,'platform','darwin'), patch('platform.machine',return_value='arm64'),
+                  patch('platform.mac_ver',return_value=('14.0',))):
+                for device,enabled in [(None,'1'),('cpu','1'),(None,'0')]:
+                    with patch.dict(os.environ,LIVE_PICKER_NEURAL_ENGINE=enabled), self.assertRaises(SystemExit):
+                        launcher.setup_environment(Path(tmp),None,device=device)
+            commands = [call.args[0] for call in run.call_args_list if "install" in call.args[0]]
+            self.assertEqual(len(commands),4)
+            self.assertIn("coremltools==9.0",commands[2])
+            self.assertIn("numpy>=1.26,<2.4",commands[2])
+            self.assertNotIn("coremltools==9.0",commands[3])
 
     def test_compatible_environment_rejects_a_dangling_interpreter(self):
         import platform, sysconfig, venv

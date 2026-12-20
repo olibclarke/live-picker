@@ -112,6 +112,7 @@ dd {font-size:16px}
 #run-min-score-gap {width:132px;min-height:20px;padding:0;accent-color:var(--accent);cursor:pointer}
 #run-gap-value {min-width:33px;color:var(--accent)}
 #run-gap-note {flex-basis:100%;font-size:12px}
+#neural-engine-note {margin:3px 0 0 26px}
 #run-gpus {padding-top:9px}
 #gpu-summary {font-size:13px;color:var(--muted)}
 :is(#gpu-options,#resume-devices) {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(225px,100%),1fr));gap:6px;margin:8px 0}
@@ -407,6 +408,7 @@ form .actions {justify-content:flex-end}
       <div>
         <div class="row"><h3></h3><span class="badge"></span></div>
         <p class="sub"></p>
+        <p class="sub inference-note" hidden></p>
       </div>
       <div class="actions">
         <span class="published" hidden></span>
@@ -611,6 +613,12 @@ form .actions {justify-content:flex-end}
         <input id="run-ranking" type="checkbox" disabled>
         <span>Use combined scores (slower) <small id="rank-factors"></small></span>
       </label>
+      <div id="neural-engine-option" hidden>
+        <label class="check"><input id="run-neural-engine" type="checkbox" aria-describedby="neural-engine-note" disabled>
+          Use Neural Engine when ready <small>Experimental</small>
+        </label>
+        <p class="sub" id="neural-engine-note" role="status"></p>
+      </div>
       <div id="run-check" hidden>
         <div class="row">
           <button id="check-run-source" type="button">Check run source</button>
@@ -799,7 +807,9 @@ function runCard(r,locked) {
   if (filament && Number.isFinite(r.tracks)) meta.push(count(r.tracks)+(r.tracks===1?' trace':' traces'));
   if (r.strong) meta.push('Strong corrections (' + count(r.strong_used) + (r.strong_used===1 ? ' rejection)' : ' rejections)'));
   if (r.limit) meta.push('First '+count(r.limit)+' images');
-  if (r.gpu_labels?.length) meta.push(r.gpu_labels.join(', '));
+  if (r.inference_label) meta.push(r.inference_label);
+  else if (r.gpu_labels?.length) meta.push(r.gpu_labels.join(', '));
+  show(q('.inference-note'),r.inference_note);
   if (linked(r)) meta.push('CryoSPARC '+[r.workspace,r.cs_job].filter(Boolean).join(' / '));
   if (r.inspect_job) meta.push(['Inspect '+r.inspect_job,r.inspect_status].filter(Boolean).join(' · '));
   set(q('.sub'),meta.join(' · '));
@@ -950,6 +960,7 @@ function render() {
   if (probeRequest) $('prepare').disabled=true;
   $('check-run-source').disabled=locked || !(connected || rel) || !!runProbe;
   if (runProbe || gpuProbe) $('launch').disabled=true;
+  if ($('launch-dialog').open) neuralEngineOption();
   for (const el of document.querySelectorAll('.cancel')) el.disabled = sending;
   $('confirm').disabled = (!connected && !['publish_relion','resume'].includes(staged?.action)) ||
     (!$('resume-devices').hidden && !$('resume-devices').querySelector(':checked')) ||
@@ -1948,6 +1959,25 @@ function runModelSummary(u) {
   const gap=prefilterGap()?$('run-min-score-gap').valueAsNumber:null;
   return modelSummary({...u,species:null,species_name:row.name,diameter:row.diameter_A,min_score_gap:gap});
 }
+let preferNeuralEngine=true;
+function neuralEngineOption() {
+  const option=$('run-neural-engine');
+  const info=launchMode==='yolo' && state.mps && validSnapshot('yolo') &&
+    !snapshot.yolo.species?.length && state.sample.neural_engine;
+  $('neural-engine-option').hidden=!info;
+  const combined=$('run-ranking').checked;
+  option.disabled=combined || !['ready','preparing'].includes(info?.state);
+  option.checked=preferNeuralEngine && !option.disabled;
+  if (!info) return;
+  const note=combined ? 'Combined scoring uses Metal.' : option.disabled ? info.message :
+    !preferNeuralEngine ? 'Metal will handle this run.' :
+    info.message+' Scores and centres may differ slightly from the Metal preview.';
+  put('neural-engine-note',note);
+}
+$('run-neural-engine').onchange=e=>{
+  preferNeuralEngine=e.target.checked;
+  neuralEngineOption();
+};
 function launchOptions() {
   const remote = $('monitor').checked, filament=launchMode==='filament';
   $('monitor-workspace').hidden = !remote;
@@ -1966,6 +1996,7 @@ function launchOptions() {
       'Process the local export and download the results when complete.');
   const axes=axisPair();
   const combined=!filament && $('run-ranking').checked;
+  neuralEngineOption();
   if (!filament) {
     const u=snapshot.yolo;
     put('launch-summary',runModelSummary(u));
@@ -2210,6 +2241,7 @@ function launchDialog(mode,threshold,species) {
   const input=(f||u).input;
   const denoised=input==='denoised';
   $('launch-form').reset();
+  preferNeuralEngine=true;
   resetGPUs();
   clearOutputs($('launch-form'));
   const rel=s.bridge==='relion';
@@ -2287,6 +2319,7 @@ $('launch-form').onsubmit = async e => {
   if (devices.length) payload.gpu_ids=devices.map(input=>Number(input.value));
   Object.assign(payload,{encoder:launchMode,input:(f||u).input,model_id:(f||u).model_id});
   if(u)payload.ranking=$('run-ranking').checked?'combined':'yolo';
+  if (!$('neural-engine-option').hidden) payload.neural_engine=$('run-neural-engine').checked;
   if(usePowerGap())payload.score_gap_power=true;
   else if(prefilterGap())payload.min_score_gap=$('run-min-score-gap').valueAsNumber;
   if (f) {

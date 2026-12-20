@@ -187,11 +187,15 @@ Use `--training N` for the first N files in filename order. The default is one. 
 
 ### Apple silicon
 
-On Apple silicon, the local folder command above and personal RELION launches automatically use the Mac GPU through PyTorch Metal (MPS) for YOLO training and inference. The first fit can take extra time to compile GPU operations.
+On Apple silicon, the local folder command above and personal RELION launches use the Mac GPU through PyTorch Metal (MPS) for YOLO training and previews. The first fit can take extra time to compile GPU operations.
 
 ```sh
 python3 source/portable_picker.py --setup --relion /path/to/project
 ```
+
+On macOS 14 or later, personal RELION setup also installs Core ML tools. For single-species particles, **Run YOLO → Use Neural Engine when ready** is experimental and checked by default. Live Picker prepares the full fit in the background after edits settle. Start immediately to use Metal while preparation finishes, or wait for **Ready for this model**. The run records its choice and keeps it on resume. Combined scoring, learned rejection corrections, multispecies and filaments stay on Metal.
+
+Core ML uses half precision and can shift scores and centres near a cutoff. Uncheck the option to use the same inference path as the preview. The picker caches up to 16 compiled detectors under `.neural-engine` in your samples directory, so a saved model can reopen faster. To skip Core ML entirely, set `LIVE_PICKER_NEURAL_ENGINE=0` before launching or running setup.
 
 If PyTorch lacks the required Metal support at startup, Live Picker warns you and uses CPU. Add `--device cpu` to force CPU or `--device mps` to require Metal. In an environment with the weights installed, run `python3 source/portable_picker.py --offline --check` to verify both models on the selected device. Metal uses unified memory, so reduce the sample size if memory runs low.
 
