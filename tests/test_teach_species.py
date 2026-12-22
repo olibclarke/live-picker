@@ -33,6 +33,25 @@ class SpeciesSessionTests(unittest.TestCase):
     def edit(self,op,**params):
         return self.s.edit(dict(sample='demo',version=self.s.version,op=op,**params))
 
+    def test_measure_test_field_changes_only_active_species(self):
+        marks = self.s.marks.copy()
+        state = self.edit('diameter',field=2,species=1,diameter_A=85.)
+        self.assertEqual([s['diameter_A'] for s in state['species']],[40.,85.])
+        self.assertEqual(state['undoDiameterSpecies'],1)
+        self.assertEqual(self.s.marks,marks)
+        self.assertFalse(state['fields'][2]['training'])
+        self.assertRaisesRegex(ValueError,'Unknown image',self.edit,'diameter',field=3,species=1,diameter_A=90.)
+        self.assertRaisesRegex(ValueError,'training annotations',self.edit,'add',field=2,
+                               species=1,kind='negative',x=30.,y=30.)
+        state = self.edit('undo')
+        self.assertEqual(state['species'],LABELS)
+        self.assertIsNone(state['undoDiameterSpecies'])
+        self.assertEqual(state['redoDiameterSpecies'],1)
+        self.edit('redo')
+        reply = self.edit('add',field=1,species=1,kind='positive',x=30.,y=30.,delta=True)
+        self.assertIsNone(reply['undoDiameterSpecies'])
+        self.assertIsNone(reply['redoDiameterSpecies'])
+
     def test_migrate_relabel_and_return(self):
         self.assertNotEqual(self.before,self.s.label_digest('C'))
         self.assertEqual(self.s.state()['species'],LABELS)

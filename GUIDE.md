@@ -48,6 +48,7 @@ Open **Train & preview**, select the model input and mark clear centres. Reject 
 
 | Action | Control |
 | --- | --- |
+| Measure a particle on any training or test image | Choose **Measure** and drag edge to edge. **Apply diameter** updates the sample or active species. Esc discards the preview. Test images remain unlabeled |
 | Collect edits before fitting | **Pause updates** then **Resume updates**, or hold Shift while adding or rejecting on the micrograph |
 | Find similar views | Select a pick and press **M**. Rotational cross-correlation sorts suggestions on the current image. A training example can stay pinned across images |
 | Move the highlighted tile | Arrow keys. At a row edge, Shift + Left or Right changes page |

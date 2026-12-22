@@ -22,7 +22,7 @@ class BrowserTests(unittest.TestCase):
         available.start()
         self.addCleanup(available.stop)
         data = np.random.default_rng(123).standard_normal((256,256),dtype=np.float32)
-        fields = {i:dict(id=i,title=f'Image {i}',training=True,width=256,height=256,uid=str(i))
+        fields = {i:dict(id=i,title=f'Image {i}',training=i<2,width=256,height=256,uid=str(i))
                   for i in range(3)}
         self.room = TeachingRoom(studies=False)
         self.room.register(Source('demo','Demo',1.,20.,fields,[],'demo',Path(tmp.name)/'marks.json',
@@ -67,6 +67,59 @@ class BrowserTests(unittest.TestCase):
     def click(self,x):
         rect = self.page.locator('#canvas').bounding_box()
         self.page.mouse.click(rect['x']+rect['width']/2+x,rect['y']+rect['height']/2)
+
+    def test_measure_on_test_image_without_labelling_it(self):
+        page = self.page
+        self.hold = False
+        self.click(0)
+        page.wait_for_function("!document.querySelector('#undo').disabled")
+        page.select_option('#field','2')
+        page.wait_for_function("!document.querySelector('#field-role').hidden")
+        session = self.room.current
+        marks = session.marks.copy()
+        self.assertEqual([m['field'] for m in marks],[0])
+        for button in ('positive','negative','undo'):
+            self.assertTrue(page.is_disabled('#'+button))
+        self.assertTrue(page.is_enabled('#measure'))
+        self.assertTrue(page.is_enabled('#diameter'))
+        page.click('#measure')
+        box = page.locator('#canvas').bounding_box()
+        x,y = box['x']+box['width']/2,box['y']+box['height']/2
+        page.mouse.move(x-45,y)
+        page.mouse.down()
+        page.mouse.move(x+45,y,steps=5)
+        page.mouse.up()
+        measured = float(page.input_value('#diameter'))
+        self.assertGreater(measured,20)
+        self.assertTrue(page.is_enabled('#apply-diameter'))
+        self.assertEqual(len(self.edits),1)
+        page.keyboard.press('Escape')
+        self.assertEqual(page.input_value('#diameter'),'20')
+        self.assertEqual(len(self.edits),1)
+        page.fill('#diameter','1')
+        self.assertTrue(page.is_disabled('#apply-diameter'))
+        page.fill('#diameter',str(measured))
+        page.keyboard.press('Enter')
+        page.wait_for_function("window.lastEdit?.op==='diameter'")
+        self.assertEqual(page.input_value('#field'),'2')
+        self.assertEqual(session.source.diameter,measured)
+        self.assertEqual(session.marks,marks)
+        self.assertEqual(len(self.edits),2)
+        page.click('#undo')
+        page.wait_for_function("document.querySelector('#diameter').value==='20'")
+        self.assertTrue(page.is_disabled('#undo'))
+        page.click('#redo')
+        page.wait_for_function("window.lastEdit?.op==='redo'")
+        page.click('#measure')
+        page.click('#default-diameter')
+        self.assertEqual(page.input_value('#diameter'),'20')
+        page.click('#cancel-diameter')
+        self.assertEqual(float(page.input_value('#diameter')),measured)
+        page.select_option('#field','0')
+        page.wait_for_function("document.querySelector('#field-role').hidden")
+        self.assertEqual(float(page.input_value('#diameter')),measured)
+        self.assertEqual(session.marks,marks)
+        self.assertEqual(self.errors,[])
 
     def test_navigation_while_saving(self):
         page = self.page

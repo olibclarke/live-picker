@@ -2100,7 +2100,7 @@ async function flushLabels(saved){
 async function edit(op,args={},prefer=null){
   if(!state||changing||(sizing&&op!=="diameter"))return;
   const library=["save_model","rename_model","start_model"].includes(op);
-  if(!training()&&!library&&!["undo","redo","reset","examples","species"].includes(op))return;
+  if(!training()&&!library&&!["undo","redo","reset","examples","species","diameter"].includes(op))return;
   if(["add","remove","stroke","accept","reject"].includes(op))return queueLabel(op,args,prefer);
   if(savingLabels())return;
   const start=performance.now();
@@ -2696,8 +2696,8 @@ function controls(){
   $("example").disabled=$("example").hidden=!localExample;
   $("example").title="Add a stored example on this image";
   $("example").classList.toggle("primary",!ready);
-  $("undo").disabled=!training()||!state.canUndo;
-  $("redo").disabled=!training()||!state.canRedo;
+  $("undo").disabled=!state.canUndo||(!training()&&state.undoDiameterSpecies!==activeSpecies);
+  $("redo").disabled=!state.canRedo||(!training()&&state.redoDiameterSpecies!==activeSpecies);
   $("reset").disabled=!training()||!(positive+negative+strokes.length);
   $("reset").hidden=$("reset").disabled;
   if(sizing||saving)for(const id of ["undo","redo","example","reset"])$(id).disabled=true;
@@ -2735,7 +2735,7 @@ function controls(){
   const following=state.fields[i+1];
   put("next",!following?"Next image ›":following.training?"Next training image ›":"Next test image ›");
   $("next").title=following?.title||"Last image";
-  put("field-role",training()?"Training":"Read-only");
+  put("field-role",training()?"Training":"Test");
   $("field-role").hidden=training();
   $("field-role").classList.toggle("warn",!training());
   $("threshold").disabled=pending;
@@ -2747,8 +2747,8 @@ function controls(){
   $("hint").dataset.tool=tool;
   put("hint",hidden?"Overlays hidden · Press H to restore":
     joint()&&!visibleSpecies[activeSpecies]?"Active species hidden · Check the box beside its name to show overlays":
-    !training()&&pending?"Read-only test image · Drag to pan · Scroll to zoom":
-    !training()?"Read-only test image · Click to inspect · Drag to pan · Scroll to zoom":
+    !training()&&pending?"Labels read-only · Measure diameter · Drag to pan · Scroll to zoom":
+    !training()?"Labels read-only · Click to inspect · Measure diameter · Drag to pan · Scroll to zoom":
     tool==="positive"?"Click to add a centre · Hold Shift for several · Drag to pan · Esc to inspect":
     tool==="negative"&&brushEnabled()?"Click to reject · Drag to paint background · Hold Shift for several · Esc cancels · Space-drag to pan":
     tool==="negative"?"Click to mark a false positive · Hold Shift for several · Drag to pan · Esc to inspect":
@@ -2776,26 +2776,25 @@ function diameterUI(){
   $("diameter-actions").hidden=$("diameter-hint").hidden=!sizing;
   if(!enabled)return;
   const current=diameterA(),{initialDiameter_A:initial,minDiameter_A:min,maxDiameter_A:max}=state;
-  input.disabled=$("measure").disabled=!training()||savingLabels();
+  input.disabled=$("measure").disabled=savingLabels();
   input.min=min;input.max=max;
   const range=Number(min.toPrecision(7))+"–"+Number(max.toPrecision(7))+" Å";
-  input.title=training()?(joint()?target().name:"Particle diameter")+" · "+range+" · "+state.diameterOrigin+" "+initial+" Å":
-    "Choose a training field to change the diameter";
+  input.title=(joint()?target().name:"Particle diameter")+" · "+range+" · "+state.diameterOrigin+" "+initial+" Å";
   press("measure",!!sizing);
   if(!sizing)input.value=Number(current.toPrecision(12));
   const value=input.valueAsNumber,valid=Number.isFinite(value)&&value>=min&&value<=max;
   input.setAttribute("aria-invalid",String(!valid));
   const changed=Math.abs(value-current)>1e-11*current;
-  $("apply-diameter").disabled=!training()||!valid||!changed||!!drag;
+  $("apply-diameter").disabled=input.disabled||!valid||!changed||!!drag;
   $("default-diameter").title="Preview the initial diameter · "+state.diameterOrigin+" "+initial+" Å";
   if(!sizing)return;
   $("diameter-hint").dataset.invalid=String(!valid);
   put("diameter-hint",!valid?"Enter a diameter within "+range+" or drag across another particle.":
-    sizing.line||changed?"Preview "+value+" Å · Current "+Number(current.toPrecision(8))+" Å · Apply or drag again · Esc cancels":
+    sizing.line||changed?"Preview "+value+" Å · Current "+Number(current.toPrecision(8))+" Å · Apply to "+(joint()?target().name:"sample")+" or drag again · Esc cancels":
     "Drag edge to edge across a particle · Scroll to zoom · Space-drag to pan · Esc cancels");
 }
 function sizePreview(value){
-  if(changing||!training()||!Number.isFinite(state.diameter_A))return;
+  if(changing||savingLabels()||!Number.isFinite(state.diameter_A))return;
   const start=!sizing;
   sizing={};drag=hover=null;clearSelection();
   if(value!==undefined)$("diameter").value=value;
@@ -2986,7 +2985,7 @@ function gallery(){
   $("reject").disabled=empty||paused||!!sizing||!p||!training()||p.kind==="negative";
   $("skip").disabled=group||paused||!p||list.length<2;
   put("review-note",paused?"Keep labeling on the image. Review resumes when YOLO finishes.":
-    !training()?"Test fields are read-only. Skip adds no labels.":
+    !training()?"Test labels are read-only. Skip adds no labels.":
     source!=="picks"?"Reclassify, recenter or remove the selected mark.":
     empty?"Press Space or Shift-click to select a suggestion.":
     group?"A accepts and X rejects the checked picks across all pages. Undo reverses the whole edit.":
@@ -3497,7 +3496,7 @@ $("measure").onclick=()=>sizePreview(diameterA());
 $("default-diameter").onclick=()=>sizePreview(state.initialDiameter_A);
 $("cancel-diameter").onclick=cancelSize;
 $("apply-diameter").onclick=()=>{
-  if(sizing&&!drag&&training()&&!$("apply-diameter").disabled)
+  if(sizing&&!drag&&!$("apply-diameter").disabled)
     edit("diameter",{field:field.id,diameter_A:$("diameter").valueAsNumber},selected());
 };
 $("model-input").onchange=e=>{

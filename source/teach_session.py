@@ -320,6 +320,12 @@ class TeachingSession:
         s = self.source
         unused = self.unused()
         diameter_A = s.diameter*s.pixel
+        # Test views may reverse a size change without undoing a label edit.
+        def diameter_species(index):
+            if 0 <= index < len(self.events) and self.events[index]['op']=='diameter':
+                return self.events[index].get('species',0)
+            return None
+
         title = s.title
         if s.diameter_origin=='Folder setup':
             title = f"{title.rsplit(' · ',1)[0]} · {diameter_A:g} Å"
@@ -340,6 +346,8 @@ class TeachingSession:
                                     C=teach_yolo.DEFAULT_THRESHOLD,filtered=FILTERED_CUTOFF.get(s.name,.40)),
                     marks=self.marks.copy(),regions=self.regions.copy(),strokes=self.strokes.copy(),
                     useRegions=self.use_regions,
+                    undoDiameterSpecies=diameter_species(self.cursor-1),
+                    redoDiameterSpecies=diameter_species(self.cursor),
                     canUndo=self.cursor>0,
                     canRedo=self.cursor<len(self.events),examples=len(unused),
                     exampleField=unused[0]['field'] if unused else None)
@@ -399,7 +407,8 @@ class TeachingSession:
                 raise ValueError('Expected a boolean region training option')
             return dict(op=op,field=e['field'],enabled=e['enabled'])
         if op=='diameter':
-            self.field(e.get('field'),True)
+            # The field supplies the ruler. Only the sample/species size is saved.
+            self.field(e.get('field'))
             size = e.get('diameter_A')
             if (type(size) not in (float,int) or
                     not self.min_diameter_A<=size<=self.max_diameter_A):
@@ -613,6 +622,7 @@ class TeachingSession:
             unused = self.unused()
             return dict(sample=self.source.name,version=self.version,delta=a,
                         canUndo=True,canRedo=False,can_save_model=False,
+                        undoDiameterSpecies=None,redoDiameterSpecies=None,
                         examples=len(unused),exampleField=unused[0]['field'] if unused else None,
                         regions=self.regions.copy())
         return self.state()
