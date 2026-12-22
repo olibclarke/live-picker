@@ -433,7 +433,8 @@ form .actions {justify-content:flex-end}
       <p class="sub">Run from the project directory to display correctly sized circles. Edits stay in the RELION job.</p>
       <code style="display:block;margin-top:8px;user-select:all"></code>
     </details>
-    <p class="inspect-warning sub" role="alert" style="color:var(--warn)" hidden></p>
+    <p class="skip-warning sub note" role="status" hidden></p>
+    <p class="inspect-warning sub note" role="alert" hidden></p>
     <p class="failure" hidden></p>
   </article>
 </template>
@@ -857,6 +858,7 @@ function runCard(r,locked) {
   q('.inspect').disabled = locked || !state.connected;
   show(q('.published'),native ? 'RELION · '+native.coordinates : r.published && 'Published · '+r.published+
     (r.training_picks?' · training_picks ('+count(r.training_picks)+')':''));
+  show(q('.skip-warning'),r.skip_warning);
   show(q('.inspect-warning'),empty ? 'No detections passed the filters. Start a new run with a lower cutoff or less restrictive filters.' :
     r.relion_advice || r.inspect_warning);
   show(q('.failure'),r.error || (r.relion_error && 'RELION job unconfirmed. '+r.relion_error));

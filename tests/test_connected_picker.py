@@ -372,6 +372,38 @@ class ConnectedTests(unittest.TestCase):
         self.planes.assert_not_called()
         self.project.create_external_job.assert_not_called()
 
+    def check_masked_image(self, private):
+        request,_ = self.preview("denoised")
+        output = self.output()
+        read = self.planes.side_effect
+        def masked(project, info, native, factor, override, denoised=False):
+            self.assertTrue(denoised)
+            if native["uid"] == str(self.raw["uid"][0]):
+                raise cs.UnusableImage("constant")
+            return read(project,info,native,factor,override,denoised)
+        self.planes.side_effect = masked
+        predict = Mock(return_value=[dict(x=25.,y=22.,score=.9)])
+        with patch("teach_production.load",return_value=predict):
+            self.hub.handle(dict(request,workspace=None if private else "W4",confirm=True))
+            result = self.wait()
+        predict.assert_called_once()
+        self.assertEqual((result["done"],result["picks"],result["skipped"]),(2,1,1))
+        self.assertIn("Skipped 1 of 2",result["skip_warning"])
+        if private:
+            self.project.create_external_job.assert_not_called()
+            self.hub.handle(dict(request,action="publish",workspace="W4",confirm=True))
+            result = self.wait()
+        self.assertEqual(result["published"],"J100")
+        output.log.assert_any_call(result["skip_warning"])
+        np.testing.assert_array_equal(self.saved["micrographs"]["uid"],self.raw["uid"])
+        np.testing.assert_array_equal(self.saved["particles"]["location/micrograph_uid"],self.raw["uid"][1:])
+
+    def test_masked_denoised_image_in_linked_run(self):
+        self.check_masked_image(False)
+
+    def test_masked_denoised_image_published_later(self):
+        self.check_masked_image(True)
+
     def test_empty_run_is_terminal_with_no_inspect_or_second_job(self):
         request,_ = self.preview("raw")
         self.output()

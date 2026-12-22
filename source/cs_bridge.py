@@ -397,6 +397,26 @@ def _bin_raw(plane, factor):
     return out
 
 
+class UnusableImage(ValueError):
+    """The file and geometry were valid, but the input cannot be normalized."""
+    def __init__(self, reason, filename=""):
+        if reason not in ("constant", "nonfinite"):
+            raise ValueError("Unknown image problem")
+        self.reason = reason
+        detail = "all pixels are equal" if reason == "constant" else "contains NaN or infinity"
+        super().__init__(f"Invalid or constant image {Path(filename).name} ({detail}).")
+
+
+def check_pixels(plane, filename):
+    # A float32 reduction can give a nonzero standard deviation for a
+    # constant plane. Check the actual input range, including NaNs.
+    lo, hi = plane.min(), plane.max()
+    if not (np.isfinite(lo) and np.isfinite(hi)):
+        raise UnusableImage("nonfinite", filename)
+    if lo == hi:
+        raise UnusableImage("constant", filename)
+
+
 def load_plane(project, info, native, factor, override, denoised=False):
     import mrcfile
     h, w = native["native_shape"]
@@ -425,8 +445,7 @@ def load_plane(project, info, native, factor, override, denoised=False):
                 (bw,bh), Image.Resampling.LANCZOS, box=box))
         else:
             result = _bin_raw(plane, factor)
-    if not np.isfinite(result).all() or result.std() == 0:
-        raise ValueError("Invalid or constant image")
+    check_pixels(result, info["file"])
     return result
 
 
@@ -1153,7 +1172,31 @@ def validate_manifest(manifest, project):
             raise ValueError("Invalid manifest geometry or aligned path")
 
 
-def read_picks(path, images, *, complete=False, with_scores=False):
+def skip_reason(event):
+    """A skipped image always has its own typed, empty row in the checkpoint."""
+    if "skip_reason" not in event:
+        return None
+    reason = event["skip_reason"]
+    if reason not in ("constant", "nonfinite") or event.get("xy") != []:
+        raise ValueError("Invalid skipped micrograph record")
+    return reason
+
+
+def skip_summary(skipped, images):
+    """Keep dashboard and job warnings short even for a large masked region."""
+    parts = []
+    for reason, label in (("constant", "Constant pixels"), ("nonfinite", "NaN or infinity")):
+        indices = [images[i].get("source_index", i) for i, why in skipped.items() if why == reason]
+        if indices:
+            examples = ", ".join(map(str, indices[:8]))
+            extra = f" and {len(indices)-8:,} more" if len(indices)>8 else ""
+            noun = "index" if len(indices) == 1 else "indices"
+            parts.append(f"{label} at source {noun} {examples}{extra} (zero-based).")
+    count = len(skipped)
+    return f"Skipped {count:,} of {len(images):,} images. " + " ".join(parts)
+
+
+def read_picks(path, images, *, complete=False, with_scores=False, skipped=None):
     """Map exact decimal UIDs to exposure row indices. Never convert UIDs to floats."""
     rows = {f["uid"]: i for i, f in enumerate(images)}
     path = Path(path).expanduser()
@@ -1163,6 +1206,7 @@ def read_picks(path, images, *, complete=False, with_scores=False):
     filament_axes = None
     if path.suffix.lower() == ".jsonl":
         ids, xy, seen = [], [], set()
+        excluded = {}
         with path.open() as stream:
             for line in stream:
                 if not line.strip():
@@ -1172,6 +1216,9 @@ def read_picks(path, images, *, complete=False, with_scores=False):
                 if key not in rows or key in seen:
                     raise ValueError(f"Unknown or repeated exposure event {key}")
                 seen.add(key)
+                reason = skip_reason(event)
+                if reason:
+                    excluded[rows[key]] = reason
                 columns_here = tuple(k for k in ("scores","score_gaps","overlap","filament","power") if k in event)
                 if schema is None:
                     schema = columns_here
@@ -1204,6 +1251,10 @@ def read_picks(path, images, *, complete=False, with_scores=False):
                 ids.append(np.full(len(points), rows[key], dtype=np.intp))
         if complete and seen != set(rows):
             raise ValueError("Incomplete JSONL. Include one record per micrograph, even when xy is empty.")
+        if excluded and len(excluded) == len(rows):
+            raise ValueError("All micrographs were unusable. Check the source images.")
+        if skipped is not None:
+            skipped.update(excluded)
         if ids:
             indices, coords = np.concatenate(ids), np.concatenate(xy)
         elif complete and seen:
@@ -1828,7 +1879,9 @@ class ExternalRun:
         if self.done != self.total:
             raise ValueError("Finish requires progress for every micrograph")
         self.check_status(force=True)
-        rows, xy, value, stats = read_picks(picks_path,self.manifest["images"],complete=True,with_scores=True)
+        skipped = {}
+        rows, xy, value, stats = read_picks(picks_path,self.manifest["images"],complete=True,
+                                           with_scores=True,skipped=skipped)
         if self.picks != len(rows):
             raise ValueError("Final particle count differs from progress")
         if diameter is None:
@@ -1836,11 +1889,13 @@ class ExternalRun:
         if diameter is not None:
             positive(diameter,"particle diameter")
         self.src = reload_source(self.project, self.manifest)
-        self._save(rows, xy, diameter, stats)
+        self._save(rows, xy, diameter, stats, skipped)
         return self.uid
 
-    def _save(self, rows, xy, diameter, stats):
+    def _save(self, rows, xy, diameter, stats, skipped=None):
         items = self.manifest["images"]
+        if skipped:
+            self.job.log(skip_summary(skipped, items))
         values = location_columns(self.src, items, rows, xy)
         job = self.job
         if (self.scored!=bool(stats) or self.overlap!=("overlap" in stats)
@@ -2011,7 +2066,8 @@ def publish_picks(project, workspace, folder, picks, *, publish=False, offline=F
     manifest = json.loads(read_json(path/"manifest.json" if path.is_dir() else path))
     validate_manifest(manifest, project)
     items = manifest["images"]
-    rows,xy,value,stats = read_picks(picks,items,with_scores=True)
+    skipped = {}
+    rows,xy,value,stats = read_picks(picks,items,with_scores=True,skipped=skipped)
     if filament is not None and filament!=("filament" in stats):
         raise ValueError("Filament columns differ from the declared output")
     filament = "filament" in stats
@@ -2045,7 +2101,7 @@ def publish_picks(project, workspace, folder, picks, *, publish=False, offline=F
             created(run.uid,run.has_exposures)
         if log:
             run.job.log(log)
-        run._save(rows,xy,diameter,stats)
+        run._save(rows,xy,diameter,stats,skipped)
     return run.uid
 
 

@@ -837,19 +837,24 @@ class Hub:
                         run.job.log("YOLO inference on " + ", ".join(record['gpu_labels']))
                 start,base = monotonic(),record['seconds']
                 initial = None
+                skipped = {}
                 def progress(done,total,picks,tracks=None):
                     nonlocal initial
                     elapsed = monotonic()-start
                     if initial is None:
                         initial,elapsed = done,0.
-                    self.update(folder,done=done,total=total,picks=picks,seconds=base+elapsed,
+                    warning = {}
+                    if len(skipped) != record.get('skipped', 0):
+                        warning = dict(skipped=len(skipped),
+                                       skip_warning=cs.skip_summary(skipped, items) if skipped else None)
+                    self.update(folder,done=done,total=total,picks=picks,seconds=base+elapsed,**warning,
                                 **({'tracks':tracks} if tracks is not None else {}),
                                 rate=(done-initial)/elapsed if elapsed else 0)
                     if run:
                         run.progress(done,total,picks,elapsed)
                 complete = batch_runner.run(folder,manifest,read,net,diameter=cfg['diameter'],
                         threshold=cfg['threshold'],paused=self.paused,progress=progress,batch_size=batch_size,prefetch=prefetch,
-                        read_workers=readers,predict_planes=replicas,
+                        read_workers=readers,predict_planes=replicas,skipped=skipped,
                         overlap_scorer=scorer,predict_plane=predict,
                         spacing=model['spacing'] if encoder=='filament' else None,filament_axes=axes)
                 if not complete:

@@ -98,6 +98,22 @@ class MetalUITests(unittest.TestCase):
         self.assertTrue(self.option.is_hidden())
         self.assertNotIn('neural_engine',self.launch())
 
+    def test_skipped_images_warning_is_independent_on_refresh(self):
+        page = self.page
+        run = dict(name='test',status='completed',encoder='yolo',input='raw',threshold=.1,
+                   total=3,done=3,picks=10,skip_warning='Skipped 1 constant image at index 2.',
+                   inspect_warning='Inspect picks is unavailable.')
+        self.hub['runs'] = [run]
+        page.reload()
+        page.wait_for_selector('#runs .skip-warning')
+        self.assertEqual(page.inner_text('#runs .skip-warning'),run['skip_warning'])
+        self.assertTrue(page.is_visible('#runs .inspect-warning'))
+        del run['skip_warning']
+        page.click('#refresh')
+        page.wait_for_selector('#runs .skip-warning',state='hidden')
+        self.assertEqual(page.inner_text('#runs .inspect-warning'),run['inspect_warning'])
+        self.assertFalse(self.errors)
+
     def test_other_devices_preserve_existing_launch(self):
         del self.sample['neural_engine']
         self.hub.update(mps=False,cuda=True)

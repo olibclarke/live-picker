@@ -144,8 +144,20 @@ class BridgeTests(unittest.TestCase):
         image = bridge.load_plane(self.cs, row, row, 3, None)
         expected = a[1, :99, :171].reshape(33, 3, 57, 3).mean((1, 3), dtype=np.float32)
         np.testing.assert_array_equal(image, expected)
-        with self.assertRaisesRegex(ValueError, 'Invalid or constant image'):
+        with self.assertRaisesRegex(bridge.UnusableImage, 'NaN or infinity') as caught:
             bridge.load_plane(self.cs, dict(row, idx=0), row, 3, None)
+        self.assertEqual(caught.exception.reason,"nonfinite")
+
+    @MRC
+    def test_fully_masked_denoised_plane_but_not_metadata_errors_is_skippable(self):
+        self.make_mrc(self.root/"masked.mrc",np.zeros((42,54),np.float32))
+        row = dict(file="masked.mrc",idx=0,native_shape=[42,54],native_psize_A=2.)
+        with self.assertRaises(bridge.UnusableImage) as caught:
+            bridge.load_plane(self.cs,row,row,2,None,denoised=True)
+        self.assertEqual(caught.exception.reason,"constant")
+        with self.assertRaisesRegex(ValueError,"shape") as caught:
+            bridge.load_plane(self.cs,dict(row,native_shape=[42,55]),row,2,None,denoised=True)
+        self.assertNotIsInstance(caught.exception,bridge.UnusableImage)
 
     @MRC
     def test_lazy_read_and_partial_bins(self):
@@ -632,6 +644,15 @@ class BridgeTests(unittest.TestCase):
         path.write_text(data+line(0,[[.2,.3]]))
         with self.assertRaisesRegex(ValueError,"repeated"):
             bridge.read_picks(path,self.manifest["images"])
+
+    def test_invalid_skip_records_cannot_be_published(self):
+        path = self.picks.with_suffix(".jsonl")
+        blank = dict(uid=str(U[0]),xy=[],skip_reason="constant")
+        for change in ({"xy":[[.2,.3]]},{"skip_reason":"missing"},{}):
+            path.write_text(json.dumps(dict(blank,**change))+"\n"+json.dumps(dict(blank,uid=str(U[1])))+"\n")
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError,"skipped|unusable"):
+                bridge.publish_picks("P1","W5",self.root,path,publish=True)
+        self.cs.create_external_job.assert_not_called()
 
     def test_invalid_input_never_creates_job(self):
         for change in ({"uid":U[0]}, {"uid":"8"}, {"x_frac":-.001}, {"y_frac":1.},

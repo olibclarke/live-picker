@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 import batch_runner
-from cs_bridge import read_picks
+from cs_bridge import UnusableImage, read_picks
 from model import Picker
 from real_picker import binned_input, peaks
 
@@ -266,6 +266,86 @@ class BatchTests(unittest.TestCase):
                          [dict(uid=item["uid"], xy=[], scores=[]) for item in self.items])
         self.assertEqual(self.reports[-1], (5,5,0))
 
+    def test_skipped_inputs_survive_pause_and_export_in_manifest_order(self):
+        bad = {0:'constant', 1:'nonfinite', 3:'constant'}
+        skipped = {}
+        def read(i):
+            if i in bad:
+                raise UnusableImage(bad[i])
+            return self.read(i)
+        def report(done, total, picks):
+            self.assertEqual(skipped, {i:r for i,r in bad.items() if i < done})
+            self.reports.append((done, total, picks))
+            if done == 2 and len(self.reports) == 2:
+                self.paused.set()
+        def annotate(images, fields, pixel):
+            self.assertEqual(len(images), 1)
+            fields[0][0]['overlap'] = .3
+        options = dict(read=read, progress=report, overlap_scorer=annotate)
+        self.assertFalse(self.invoke(**options, skipped=skipped))
+        self.assertEqual(skipped, {0:'constant', 1:'nonfinite'})
+        self.paused.clear()
+        skipped = {}
+        self.assertTrue(self.invoke(**options, skipped=skipped, prefetch=False))
+        self.assertEqual(self.reports, [(0,5,0), (2,5,0), (2,5,0), (4,5,1), (5,5,2)])
+        self.assertEqual(skipped, bad)
+        events = list(map(json.loads, self.path.read_text().splitlines()))
+        for i, event in enumerate(events):
+            if i in bad:
+                self.assertEqual(event, dict(uid=self.items[i]['uid'], xy=[], scores=[],
+                                             overlap=[], skip_reason=bad[i]))
+            else:
+                self.assertNotIn('skip_reason', event)
+        exported = {}
+        rows, _, _ = read_picks(self.path, self.items, complete=True, skipped=exported)
+        np.testing.assert_array_equal(rows, [2, 4])
+        self.assertEqual(exported, bad)
+
+    def test_skips_preserve_filament_schema_and_exposure_uids(self):
+        self.arrays[:,0,0] = np.arange(5)
+        for item in self.items:
+            item['native_psize_A'] = 1.
+        def read(i):
+            if i in (0, 3):
+                raise UnusableImage('nonfinite')
+            return self.read(i)
+        def predict(image, threshold, *, exposure_uid):
+            i = int(image[0,0])
+            self.assertEqual(exposure_uid, self.items[i]['uid'])
+            return [dict(id='track', score=.8, points=[[3,i],[5,i],[7,i]])]
+        for bridge in ('cryosparc', 'relion'):
+            with (self.subTest(bridge=bridge), tempfile.TemporaryDirectory() as tmp,
+                  patch.object(self, 'root', Path(tmp)), patch.dict(self.manifest, bridge=bridge)):
+                opts = dict(net=None, read=read, predict_plane=predict, spacing=6.,
+                            filament_axes=dict(filament_power='wiggle'))
+                self.assertTrue(self.invoke(**opts))
+                skipped = {}
+                self.assertTrue(self.invoke(**opts, skipped=skipped))
+                self.assertEqual(skipped, {0:'nonfinite', 3:'nonfinite'})
+                self.assertEqual(self.reports[-1], (5,5,9,3))
+                path = self.root/'picks.jsonl'
+                events = list(map(json.loads, path.read_text().splitlines()))
+                for i in skipped:
+                    self.assertEqual(events[i]['xy'], [])
+                    self.assertEqual(events[i]['filament'], {k:[] for k in events[1]['filament']})
+                if bridge == 'cryosparc':
+                    rows, _, _, stats = read_picks(path, self.items, complete=True, with_scores=True)
+                    np.testing.assert_array_equal(rows, np.repeat([1,2,4], 3))
+                    self.assertEqual(stats['filament_axes']['filament_power'], 'wiggle')
+
+    def test_unusable_inputs_cannot_complete_an_entirely_bad_run(self):
+        def unusable(*_):
+            raise UnusableImage('constant')
+        with self.assertRaisesRegex(ValueError, 'No usable micrographs'):
+            self.invoke(read=unusable)
+        self.assertEqual(self.reports[-1], (4,5,0))
+        self.assertEqual(len(self.path.read_text().splitlines()), 4)
+        # Even a reader-style exception from inference must propagate.
+        with self.assertRaises(UnusableImage):
+            self.invoke(net=None, predict_plane=unusable)
+        self.assertTrue(self.invoke())
+        self.assertEqual(self.reports[-1], (5,5,1))
+
     def write_prefix(self, rows):
         data = b"".join((json.dumps(row)+"\n").encode() for row in rows)
         self.path.write_bytes(data)
@@ -273,6 +353,15 @@ class BatchTests(unittest.TestCase):
                      done=len(rows), picks=sum(len(row["xy"]) for row in rows))
         (self.root/"picks.commit.json").write_text(json.dumps(state))
         return data
+
+    def test_invalid_skip_records_rejected_even_with_matching_checksum(self):
+        row = dict(uid=self.items[0]['uid'], xy=[], scores=[], skip_reason='constant')
+        for bad in (dict(row, skip_reason='missing'), dict(row, xy=[[.1,.2]], scores=[.9])):
+            data = self.write_prefix([bad])
+            with self.assertRaisesRegex(ValueError, 'skipped micrograph'):
+                self.invoke()
+            self.assertEqual(self.path.read_bytes(), data)
+        self.assertFalse(self.reads)
 
     def test_legacy_resume_and_reopen_never_mix_formats(self):
         prefix = self.write_prefix([dict(uid=self.items[0]["uid"], xy=[]),
@@ -425,15 +514,23 @@ class BatchTests(unittest.TestCase):
 
     def test_interrupted_commit_retries_only_uncommitted_fields(self):
         original = batch_runner._commit
+        skipped = {}
+        def read(i):
+            if i == 3:
+                raise UnusableImage('constant')
+            return self.read(i)
         def fail(file, checkpoint, digest, done, picks):
             if done == 4:
                 raise OSError("simulated disk error")
             original(file, checkpoint, digest, done, picks)
         with patch.object(batch_runner, "_commit", fail), self.assertRaises(OSError):
-            self.invoke()
+            self.invoke(read=read, skipped=skipped)
+        self.assertEqual(skipped, {})
         self.reads.clear()
-        self.assertTrue(self.invoke())
+        self.assertTrue(self.invoke(skipped=skipped))
+        self.assertEqual(skipped, {})
         self.assertEqual(self.reads, [2,3,4])
+        self.assertEqual(self.reports[-1], (5,5,5))
         self.assertEqual(len(self.path.read_text().splitlines()), 5)
 
     def test_corrupt_committed_prefix_or_wrong_order_is_never_rewritten(self):

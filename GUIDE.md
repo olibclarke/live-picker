@@ -113,6 +113,8 @@ Choose **Models… → Export model**. On the other workstation use **Import mod
 4. Confirm the CryoSPARC workspace for a monitored External job or save privately and publish later. Monitor under **Production runs**. **Pause** preserves progress. **Resume** uses the original model and creates a new External job for a monitored run.
 5. Choose **Inspect picks** or **Inspect segments** to review predictions from the `particles` output. To extract all predictions, connect `particles` directly to **Extract From Micrographs**.
 
+When reading micrographs from CryoSPARC or RELION, production skips constant images (including fully masked denoised images) and images containing NaN or infinity. The run card and CryoSPARC job log show the count and zero-based source indices. Each skipped image keeps its UID, empty coordinates and a `skip_reason` in the JSONL file. Missing files, changed geometry or a wholly unusable dataset stop the run.
+
 ### Reuse training picks in CryoSPARC
 
 Connect the External job’s **training_picks** output to another job, or enter `J123:training_picks` as a particle source in Live Picker. For extraction, pair it with the **original training micrographs**, even if production used a different job or image limit.

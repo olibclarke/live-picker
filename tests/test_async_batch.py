@@ -19,6 +19,7 @@ import filament_production
 import filament_yolo
 import teach_yolo
 import yolo_production
+from cs_bridge import UnusableImage
 
 
 class Detector(torch.nn.Module):
@@ -53,12 +54,51 @@ class AsyncBatchTests(unittest.TestCase):
         dest = self.root/folder
         dest.mkdir(exist_ok=True)
         manifest = dict(bin=2, images=self.items, bridge=bridge)
-        args = dict(diameter=178., threshold=.5, paused=self.paused, batch_size=2,
+        args = dict(read=read, net=None, diameter=178., threshold=.5, paused=self.paused, batch_size=2,
                     progress=lambda *_: None, predict_planes=predictors)
-        return batch_runner.run(dest, manifest, read, None, **{**args, **options})
+        return batch_runner.run(dest, manifest, **{**args, **options})
 
     def rows(self, folder='async'):
         return (self.root/folder/'picks.jsonl').read_bytes()
+
+    def test_unusable_images_bypass_both_stages_and_keep_multi_device_order(self):
+        bad = {0:'constant', 1:'nonfinite', 2:'constant'}
+        prepared, predicted = [], []
+        def read(i):
+            if i in bad:
+                raise UnusableImage(bad[i])
+            return self.images[i]
+        def replica(device):
+            def predict(a, threshold):
+                predicted.append(int(a[0,0]))
+                return [dict(x=float(a[0,0]), y=8, score=.75, score_gap=.32)]
+            def prepare(a):
+                i = int(a[0,0])
+                prepared.append(i)
+                return i
+            def deferred(a, threshold, i, *, exposure_uid):
+                self.assertEqual(exposure_uid, self.items[i]['uid'])
+                return lambda: predict(a, threshold)
+            predict.device = device
+            predict.score_gap_power = True
+            predict.prepare_image = prepare
+            predict.predict_deferred = deferred
+            return predict
+        replicas = [replica('cpu:0'), replica('cpu:1')]
+        with patch.dict(os.environ, LIVE_PICKER_ASYNC_BATCH='0'):
+            self.assertTrue(self.run_batch(replicas, 'sync', read=read))
+        self.assertEqual(prepared, [])
+        self.assertEqual(sorted(predicted), [3,4])
+        predicted.clear()
+        skipped = {}
+        self.assertTrue(self.run_batch(replicas, read=read, read_workers=2, skipped=skipped))
+        self.assertEqual(skipped, bad)
+        self.assertEqual(sorted(prepared), [3,4])
+        self.assertEqual(sorted(predicted), [3,4])
+        self.assertEqual(self.rows(), self.rows('sync'))
+        for i, row in enumerate(map(json.loads, self.rows().splitlines())):
+            self.assertEqual(row['uid'], self.items[i]['uid'])
+            self.assertEqual(row['score_gaps'], [] if i in bad else [.32])
 
     def test_single_replica_overlaps_both_cpu_stages_with_exclusive_forwards(self):
         started, prepared, decoding, following = (Event() for _ in range(4))
@@ -298,3 +338,11 @@ class AsyncBatchTests(unittest.TestCase):
                                  [item['uid'] for item in self.items])
             self.assertEqual(self.rows(bridge), self.rows('sync'+bridge))
             self.assertTrue(any(json.loads(row)['xy'] for row in self.rows(bridge).splitlines()))
+            def read(i):
+                if i == 0:
+                    raise UnusableImage('constant')
+                return self.images[i]
+            self.assertTrue(self.run_batch([predict], 'skip'+bridge, read=read, **opts))
+            rows = self.rows('skip'+bridge).splitlines()
+            self.assertEqual(json.loads(rows[0])['skip_reason'], 'constant')
+            self.assertEqual(rows[1:], self.rows(bridge).splitlines()[1:])

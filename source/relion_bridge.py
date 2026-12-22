@@ -322,8 +322,7 @@ def _image(root, directory, item, factor=None):
             if list(plane.shape) != item['native_shape']:
                 raise ValueError(f"Micrograph dimensions changed for {path.name}.")
             result = cs._bin_raw(plane, factor)
-    if not np.isfinite(result).all() or result.std() == 0:
-        raise ValueError(f"Invalid or constant image {path.name}.")
+    cs.check_pixels(result, path.name)
     return result
 
 

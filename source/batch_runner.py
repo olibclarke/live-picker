@@ -15,15 +15,24 @@ import os
 from pathlib import Path
 from queue import SimpleQueue
 from threading import Event, local
-from typing import Callable
+from typing import Callable, NamedTuple
 
 import numpy as np
 import torch
 
 import gpu_scheduler
-from cs_bridge import positive, uid
+from cs_bridge import UnusableImage, positive, skip_reason, uid
 from model import Picker
 from real_picker import binned_input, peaks
+
+
+_ALL_UNUSABLE = "No usable micrographs. All images are constant or contain NaN or infinity."
+
+
+class _Skipped(NamedTuple):
+    # Distinguish unusable inputs from a cancelled read (None) without
+    # keeping the exception traceback and its original image in memory.
+    reason: str
 
 
 def peak_limit(shape, diameter, pixel):
@@ -75,12 +84,13 @@ def _resume(file, checkpoint, items, overlap, filament, filament_axes=None, *,
             relion=False, score_gap_power=False):
     """Verify committed bytes and UID order before discarding any partial write."""
     digest = hashlib.sha256()
+    skipped = {}
     file.seek(0)
     if not checkpoint.exists():
         if file.read(1):
             raise ValueError("Missing batch checksum for existing picks")
         _commit(file, checkpoint, digest, 0, 0)
-        return digest, 0, 0, True, 0
+        return digest, 0, 0, True, 0, skipped
     state = json.loads(checkpoint.read_text())
     done = state["done"]
     if type(done) is not int or not 0 <= done <= len(items):
@@ -95,6 +105,9 @@ def _resume(file, checkpoint, items, overlap, filament, filament_axes=None, *,
         record = json.loads(line)
         if record["uid"] != items[i]["uid"]:
             raise ValueError(f"Exposure UID mismatch at row {i+1}")
+        reason = skip_reason(record)
+        if reason is not None:
+            skipped[i] = reason
         if ("filament" in record)!=filament:
             raise ValueError("Batch picking mode changed")
         if filament and relion:
@@ -132,10 +145,19 @@ def _resume(file, checkpoint, items, overlap, filament, filament_axes=None, *,
     if os.fstat(file.fileno()).st_size > state["size"]:
         file.truncate()
         os.fsync(file.fileno())
-    return digest, done, picks, scored, tracks
+    return digest, done, picks, scored, tracks, skipped
 
 
-def _row(item, points, factor, scored=True, overlap=False, *, combined=False, score_gap_power=False):
+def _line(record, reason):
+    if reason is not None:
+        record["skip_reason"] = reason
+        skip_reason(record)
+    line = json.dumps(record, separators=(",", ":"), allow_nan=False)
+    return (line+"\n").encode(), len(record["xy"])
+
+
+def _row(item, points, factor, scored=True, overlap=False, *, combined=False, score_gap_power=False,
+         reason=None):
     if score_gap_power and (not scored or overlap or combined):
         raise ValueError("Species score gaps require ordinary YOLO confidence scores")
     h, w = item["shape"]
@@ -165,8 +187,7 @@ def _row(item, points, factor, scored=True, overlap=False, *, combined=False, sc
         record["overlap"] = overlaps
     if score_gap_power:
         record["score_gaps"] = gaps
-    line = json.dumps(record, separators=(",", ":"), allow_nan=False)
-    return (line+"\n").encode(), len(xy)
+    return _line(record, reason)
 
 
 def _score_flags(predict):
@@ -199,6 +220,8 @@ def _device_workers(predictors, items, threshold, filament, paused, *, staged):
         data = prepared.result()
         if data is None or paused.is_set():
             return None
+        if isinstance(data, _Skipped):
+            return data
         image, features = data if staged else (data, None)
         predict = worker.predict
         device = torch.device(predict.device)
@@ -233,7 +256,8 @@ def _device_workers(predictors, items, threshold, filament, paused, *, staged):
             if staged:
                 # Resolve both levels in source order on the writer thread.
                 # No worker waits for another task in its own executor.
-                return (job.result() if job is not None else None for job in pending)
+                return (job if job is None or isinstance(job, _Skipped) else job.result()
+                        for job in pending)
             return pending
         yield submit
     finally:
@@ -246,7 +270,7 @@ def _device_workers(predictors, items, threshold, filament, paused, *, staged):
 def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, diameter: float,
         threshold: float, paused: Event, progress: Callable, batch_size=4, overlap_scorer=None,
         predict_plane=None, predict_planes=None, spacing=None, filament_axes=None, read_workers=1,
-        prefetch=True) -> bool:
+        prefetch=True, skipped=None) -> bool:
     """Return False at a pause boundary, True on completion.
 
     The optional scorer annotates each in-bounds point with an overlap score,
@@ -259,6 +283,8 @@ def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, dia
     both stages. Set LIVE_PICKER_ASYNC_BATCH=0 to run each replica serially.
     Use parallel readers only for a thread-safe source. Rows always commit in
     manifest order and at most one more batch is prepared ahead of inference.
+    If supplied, skipped maps committed zero-based manifest indices to input
+    problems. It is rebuilt on resume and updated before each progress call.
     """
     items, factor = manifest["images"], manifest["bin"]
     total = len(items)
@@ -298,7 +324,7 @@ def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, dia
         if relion:
             from relion_export import encode_segments
         else:
-            from filament_native import axis_config, encode
+            from filament_native import axis_config, empty_event, encode
             filament_axes = axis_config(filament_axes or {})
         if predict_plane is None or positive(spacing,"segment spacing") < pixel:
             raise ValueError("A filament model and a spacing of at least one pixel are required")
@@ -311,7 +337,12 @@ def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, dia
     def prepare(i):
         if paused.is_set():
             return None
-        a = read(i)
+        try:
+            a = read(i)
+        except UnusableImage as exc:
+            # Only the reader can certify a bad input. Processing failures,
+            # geometry mismatches and I/O errors must still stop the run.
+            return _Skipped(exc.reason)
         if (not isinstance(a, np.ndarray) or a.shape != shape or a.dtype != np.float32
                 or not np.isfinite(a).all()):
             raise ValueError(f"Invalid binned image for UID {items[i]['uid']}")
@@ -327,8 +358,17 @@ def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, dia
     with (folder / "picks.jsonl").open("a+b") as file:
         # A second process must never race the resume scan or append duplicate rows.
         fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        digest, done, picks, scored, tracks = _resume(file, checkpoint, items, overlap, filament, filament_axes,
-                                                     relion=relion, score_gap_power=score_gap_power)
+        digest, done, picks, scored, tracks, recovered = _resume(
+            file, checkpoint, items, overlap, filament, filament_axes,
+            relion=relion, score_gap_power=score_gap_power)
+        if skipped is None:
+            skipped = recovered
+        else:
+            skipped.clear()
+            skipped.update(recovered)
+        if len(skipped) == total:
+            raise ValueError(_ALL_UNUSABLE)
+
         def report():
             if filament:
                 progress(done,total,picks,tracks)
@@ -356,15 +396,23 @@ def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, dia
                 pending = following
                 if paused.is_set() or any(a is None for a in images):
                     return False
-                if predict_plane is None:
-                    images = torch.cat(images)
-                if infer is not None:
+                batch_skips = {i: a.reason for i, a in enumerate(images, done)
+                               if isinstance(a, _Skipped)}
+                if len(skipped) + len(batch_skips) == total:
+                    raise ValueError(_ALL_UNUSABLE)
+                indices = range(done, end)
+                if batch_skips:
+                    indices = [i for i in indices if i not in batch_skips]
+                    images = [images[i-done] for i in indices]
+                if not images:
+                    fields = []
+                elif infer is not None:
                     images, fields = zip(*images, strict=True)
                 elif filament:
                     # The filament predictor acquires a slot for the network
                     # call only so CPU tracing doesn't stall other previews.
-                    fields = [predict_plane(a,threshold,exposure_uid=item["uid"])
-                              for item,a in zip(items[done:end],images,strict=True)]
+                    fields = [predict_plane(a,threshold,exposure_uid=items[i]["uid"])
+                              for i,a in zip(indices,images,strict=True)]
                 elif predict_plane is not None:
                     fields = []
                     for a in images:
@@ -374,6 +422,7 @@ def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, dia
                             fields.append(predict_plane(a,threshold))
                     del a  # Release the last plane before starting the next bounded read.
                 else:
+                    images = torch.cat(images)
                     with gpu_scheduler.slot('production', cancel=paused, device=device) as granted:
                         if not granted:
                             return False
@@ -386,22 +435,34 @@ def run(folder: Path, manifest: dict, read: Callable, net: Picker | None, *, dia
                             fields = [[p for p in row if 0 <= p["x"] < w and 0 <= p["y"] < h]
                                       for row in fields]
                             overlap_scorer(images, fields, pixel)
-                for j,(item, points) in enumerate(zip(items[done:end], fields, strict=True)):
+                # Match results and filament planes to their original rows,
+                # keeping one event per UID even for an entire skipped batch.
+                fields = dict(zip(indices, fields, strict=True))
+                if filament and not relion:
+                    images = dict(zip(indices, images, strict=True))
+                for i in range(done, end):
+                    item = items[i]
+                    reason = batch_skips.get(i)
+                    points = fields[i] if reason is None else []
                     if filament:
-                        event = (encode_segments(item, points, factor) if relion else
-                                 encode(item,points,images[j],factor=factor,diameter=diameter,spacing=spacing,
-                                        axes=filament_axes))
-                        line = (json.dumps(event,separators=(",",":"),allow_nan=False)+"\n").encode()
-                        count = len(event["xy"])
+                        if relion:
+                            event = encode_segments(item, points, factor)
+                        elif reason is not None:
+                            event = empty_event(item, filament_axes)
+                        else:
+                            event = encode(item,points,images[i],factor=factor,diameter=diameter,
+                                           spacing=spacing,axes=filament_axes)
+                        line, count = _line(event, reason)
                         tracks += len(points)
                     else:
                         line, count = _row(item, points, factor, scored, overlap,
-                                           combined=combined, score_gap_power=score_gap_power)
+                                           combined=combined, score_gap_power=score_gap_power, reason=reason)
                     file.write(line)
                     digest.update(line)
                     picks += count
                 done = end
                 _commit(file, checkpoint, digest, done, picks)
+                skipped.update(batch_skips)
                 del images
                 report()
                 if paused.is_set():

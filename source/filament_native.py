@@ -102,6 +102,12 @@ def _number(value):
             and math.isfinite(value))
 
 
+def empty_event(item, axes):
+    """Preserve the native filament columns when there was no usable input."""
+    event = dict(uid=_uid(item["uid"]), xy=[], scores=[], filament={k:[] for k in FILAMENT_SCHEMA})
+    return _with_axes(event, axes)
+
+
 def encode(item, traces, plane, *, factor, diameter, spacing, axes=None):
     """Create one JSON-safe event. Diameter and nominal segment spacing are in Å.
 
@@ -144,6 +150,10 @@ def encode(item, traces, plane, *, factor, diameter, spacing, axes=None):
             event["scores"].append(float(score))
             for key, values in event["filament"].items():
                 values.append(row[key])
+    return _with_axes(event, axes)
+
+
+def _with_axes(event, axes):
     if axes is None:
         event["power"] = event["filament"]["filament/arc_length_A"].copy()
     else:
