@@ -35,9 +35,10 @@ def _sources(options, alignment):
     if options.get("denoised"):
         extras["denoised"] = source("denoised", [cs.RAW, cs.DENOISED])
     elif auto_den and cs.DENOISED+"/path" in cs.columns(raw.data):
-        # Ignore a passthrough alias exactly as the regular sample importer does.
-        if any(not np.array_equal(raw.data[cs.RAW+k], raw.data[cs.DENOISED+k]) for k in ("/path", "/idx")):
-            extras["denoised"] = raw
+        extras["denoised"] = raw
+    if "denoised" in extras and not cs.validate_denoised_mapping(
+            project, raw, extras["denoised"], automatic=auto_den):
+        del extras["denoised"]
     if config.masks:
         extras["mask"] = source("masks", [cs.RAW, "annotation_blob"], ["junk_mask_params"])
     elif automatic and not native:
@@ -47,11 +48,20 @@ def _sources(options, alignment):
     return project, raw, refs, extras
 
 
-def _read(project, plans, mask, automatic, summary):
+def _read(project, plans, mask, automatic, summary, on_skip):
     """The same working pixels and eroded interiors used by interactive Teach."""
     factor = summary["bin"]
     for item, denoised, xy in plans:
-        image = cs.load_plane(project, denoised or item, item, factor, None, denoised is not None)
+        try:
+            image = cs.load_plane(project, denoised or item, item, factor, None, denoised is not None)
+        except cs.UnusableImage:
+            summary["skipped_fields"] += 1
+            summary["skipped_positives"] += len(xy)
+            if len(summary["skipped_indices"]) < 8:
+                summary["skipped_indices"].append(item["source_index"])
+            if on_skip:
+                on_skip(summary)
+            continue
         junk = None
         if mask is not None:
             try:
@@ -63,9 +73,11 @@ def _read(project, plans, mask, automatic, summary):
                     raise
                 summary["mask_failures"] += 1
         yield image, xy.tolist(), junk
+    if summary["skipped_fields"] == summary["fields"]:
+        raise ValueError("All pretraining micrographs were unusable. Check the source images or choose another job.")
 
 
-def prepare(options):
+def prepare(options, *, on_skip=None):
     """Plan from metadata, returning JSON counts plus an iterator of (image, centres, mask).
 
     The review image limit and offset apply only to the later interactive
@@ -109,6 +121,7 @@ def prepare(options):
             excluded += len(indices)
             continue
         item = cs._exposure_info(raw, extras, uid, raw.rows[uid])
+        item["source_index"] = raw.rows[uid]
         psize, shape = item["native_psize_A"], item["native_shape"]
         if pixel is None:
             pixel = psize
@@ -148,8 +161,9 @@ def prepare(options):
     summary = dict(project=cs.ident(options["project"], "P"), job=raw.endpoint, references=refs.endpoint,
                    alignment=alignment, assignment=assignment.hexdigest(),
                    total=len(ids), outside=outside, excluded=excluded, off_grid=off_grid,
-                   positives=positives, fields=len(plans), bin=factor, diameter_px=diameter/(pixel*factor),
+                   positives=positives, fields=len(plans), skipped_fields=0, skipped_positives=0, skipped_indices=[],
+                   bin=factor, diameter_px=diameter/(pixel*factor),
                    input_kind="denoised" if den else "raw", denoised=den.endpoint if den else None,
                    masks=mask.endpoint if mask else None, mask_failures=0,
                    mask_warnings=[raw.mask_warning] if raw.mask_warning else [])
-    return summary, _read(project, plans, mask, not options.get("masks"), summary)
+    return summary, _read(project, plans, mask, not options.get("masks"), summary, on_skip)

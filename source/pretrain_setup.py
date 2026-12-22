@@ -27,7 +27,7 @@ def _parameters(hub, request):
     return params
 
 
-def plan(hub, request):
+def plan(hub, request, *, on_skip=None):
     """Resolve groups and lock the review rows using metadata only."""
     params = _parameters(hub,request)
     # The particle output belongs solely to pretraining. Never load its labels
@@ -37,7 +37,7 @@ def plan(hub, request):
         review,rows,_ = cs.export_subset(**interactive,folder=None,probe=True,gallery=True)
         ids = [r['uid'] for r in rows]
         summary,fields = pretrain_source.prepare(dict(params,job=review['job'],bin=review['bin'],
-            exclude_uids=ids,alignment=request.get('alignment','stored')))
+            exclude_uids=ids,alignment=request.get('alignment','stored')),on_skip=on_skip)
     except (ValueError,RuntimeError,OSError):
         raise
     except Exception as exc:
@@ -93,53 +93,77 @@ class Pretraining:
             self.check()
             self.counts.update(done=done,positives=positives,steps=steps)
 
+    def skipped(self,summary):
+        with self.hub.lock:
+            self.check()
+            self.counts.update(total=summary['fields']-summary['skipped_fields'],
+                               target=summary['positives']-summary['skipped_positives'],
+                               skipped_fields=summary['skipped_fields'],
+                               skipped_positives=summary['skipped_positives'])
+
     def run(self):
-        import teach_pretrain
         try:
-            review,fields,self.interactive = plan(self.hub,self.request)
+            review,self.fields,self.interactive = plan(self.hub,self.request,on_skip=self.skipped)
             if self.request.get('plan_id')!=review['plan_id']:
                 raise ValueError('The pretraining selection changed. Check the source again.')
-            summary = self.summary = review['pretrain']
+            self.summary = review['pretrain']
+            # install stages and validates the exact held-out UIDs before
+            # attach starts training. The staged sample is private until saved.
             with self.hub.lock:
                 self.check()
-                self.phase = 'Training'
-                self.counts.update(total=summary['fields'],target=summary['positives'],done=0,positives=0,steps=0)
-            subset = rank_calibration.Subset()
-            def checked_fields():
-                for field in fields:
-                    self.check()
-                    subset.add(*field)
-                    yield field
-            self.net,self.fit = teach_pretrain.fit(checked_fields(),summary['diameter_px'],self.hub.interactive_device(),
-                self.progress,total_fields=summary['fields'],total_positives=summary['positives'])
-            with self.hub.lock:
-                self.check()
-                self.phase = 'Calibrating particle ranking'
-            self.calibration = subset.encode(self.net,summary['diameter_px'],self.check)
-            del subset
-            with self.hub.lock:
-                self.check()
-                self.phase = 'Loading the reserved sample'
+                self.phase = 'Checking reserved images'
             return self.hub.install(self.request,pretrained=self)
         except _Cancelled:
             return 'Pretraining cancelled. No sample or model was saved.'
         finally:
-            self.net = self.calibration = None
+            self.fields = self.net = self.calibration = None
             with self.hub.lock:
                 self.hub.pretraining = None
 
     def export(self,folder):
         self.check()
-        manifest = cs.export_subset(**self.interactive,folder=folder)
+        def reserved(done,total):
+            with self.hub.lock:
+                self.check()
+                self.counts.update(done=done,total=total)
+        try:
+            manifest = cs.export_subset(**self.interactive,folder=folder,progress=reserved)
+        except cs.UnusableImage as exc:
+            row = self.interactive['selection'][self.counts.get('done',0)]
+            raise ValueError(f"Reserved source index {row['source_index']} is unusable. {exc} "
+                             "Adjust the starting offset or sample size before pretraining.") from exc
         if (manifest['bin']!=self.summary['bin'] or
                 manifest['sources'].get('denoised')!=self.summary['denoised'] or
                 [r['uid'] for r in manifest['images']]!=[r['uid'] for r in self.interactive['selection']]):
             raise ValueError('The review source changed during pretraining. Check the source again.')
         return manifest
 
+    def train(self,device):
+        import teach_pretrain
+        summary = self.summary
+        with self.hub.lock:
+            self.check()
+            self.phase = 'Training'
+            self.counts.update(total=summary['fields'],target=summary['positives'],done=0,positives=0,steps=0)
+        subset = rank_calibration.Subset()
+        def checked_fields():
+            for field in self.fields:
+                self.check()
+                subset.add(*field)
+                yield field
+        self.net,self.fit = teach_pretrain.fit(checked_fields(),summary['diameter_px'],device,self.progress,
+            total_fields=summary['fields'],total_positives=summary['positives'],
+            skipped_counts=lambda: (summary['skipped_fields'],summary['skipped_positives']))
+        summary.update(fields=self.fit['fields'],positives=self.fit['positives'])
+        with self.hub.lock:
+            self.check()
+            self.phase = 'Calibrating particle ranking'
+        self.calibration = subset.encode(self.net,summary['diameter_px'],self.check)
+
     def attach(self,sample):
-        """Set starting weights through the normal undoable teaching journal."""
+        """Fit only after the reserved sample opens, then set undoable starting weights."""
         from teach_session import TeachingSession, hub_source
+        self.train(sample.device)
         with self.hub.lock:
             self.check()
             self.phase = 'Saving model'
@@ -167,5 +191,7 @@ class Pretraining:
 
     def message(self):
         s = self.summary
+        skipped = (f"Skipped {s['skipped_fields']:,} unusable micrographs and {s['skipped_positives']:,} picks. "
+                   if s['skipped_fields'] else '')
         return (f"Saved {self.model_name} from {s['positives']:,} picks on {s['fields']:,} micrographs. "
-                "Open Train & preview to fine-tune on the reserved sample.")
+                f"{skipped}Open Train & preview to fine-tune on the reserved sample.")

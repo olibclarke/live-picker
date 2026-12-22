@@ -133,6 +133,28 @@ class BridgeTests(unittest.TestCase):
                     np.testing.assert_array_equal(actual.view('u4'), expected.view('u4'))
 
     @MRC
+    def test_truncated_and_complex_mrc_are_structural_failures(self):
+        import mrcfile
+        import warnings
+        data = np.arange(42*54,dtype=np.float32).reshape(42,54)
+        for kind, match in (("short","truncated"),("header","header"),("complex","real-valued")):
+            path = self.root/(kind+".mrc")
+            with mrcfile.new(path) as f:
+                f.set_data(data*1j if kind=="complex" else data)
+            if kind!="complex":
+                path.write_bytes(path.read_bytes()[:128 if kind=="header" else -1024])
+            row = dict(file=path.name,idx=0,native_shape=[42,54],native_psize_A=1.25)
+            for den in (False, True):
+                with self.subTest(kind=kind,denoised=den), warnings.catch_warnings():
+                    warnings.filterwarnings("ignore", "Error opening memmap", RuntimeWarning)
+                    with self.assertRaisesRegex(ValueError,match) as caught:
+                        bridge.load_plane(self.cs,row,row,2,None,denoised=den)
+                    self.assertIn(path.name,str(caught.exception))
+                    self.assertNotIsInstance(caught.exception,bridge.UnusableImage)
+            with self.assertRaisesRegex(ValueError,match), bridge.open_mrc(path,path.name):
+                self.fail("A malformed or complex image should not be processed")
+
+    @MRC
     def test_half_precision_stack_binning_and_invalid_pixels(self):
         import mrcfile
         path = self.root/'half.mrcs'
@@ -666,6 +688,34 @@ class BridgeTests(unittest.TestCase):
         self.raw["micrograph_blob/idx"][0] = 0
         with self.assertRaisesRegex(ValueError,"changed"):
             bridge.publish_picks("P1","W5",self.root,self.picks,publish=True)
+        self.cs.create_external_job.assert_not_called()
+
+    def test_denoised_planes_must_be_distinct_and_separate_from_raw(self):
+        d = denoised_dataset()
+        self.jobs["J10"] = job("J10",d)
+        path,idx = bridge.DENOISED+"/path",bridge.DENOISED+"/idx"
+        d[path] = [">J10/den.mrcs",str(self.root/"J10/den.mrcs")]
+        bridge.open_source("P1","J9",denoised="J10",bin=2)
+        # Even a one-image preview should catch a collision in its source.
+        d[idx] = [1,1]
+        with self.assertRaisesRegex(ValueError,"same denoised image.*0 and 1"):
+            bridge.open_source("P1","J9",denoised="J10",limit=1)
+        d[path][0] = ">J2/stack.mrcs"
+        for indices in ([1,1], [0,1]):
+            d[idx] = indices
+            with self.assertRaisesRegex(ValueError,"aligned raw image"):
+                bridge.open_source("P1","J10",denoised="J10")
+        # A different raw file for an unselected UID still counts as raw.
+        d[bridge.RAW+"/path"] = [b"J2/stack.mrcs", b"J2/other.mrcs"]
+        d[path] = ["J2/other.mrcs","J10/den.mrcs"]
+        d[idx] = [0,1]
+        with self.assertRaisesRegex(ValueError,"aligned raw image"):
+            bridge.open_source("P1","J9",denoised="J10",limit=1)
+        d[bridge.RAW+"/path"] = [b"J2/stack.mrcs"]*2
+        d[path] = [">J2/stack.mrcs",str(self.root/"J2/stack.mrcs")]
+        d[idx] = [0,1]
+        with self.assertRaisesRegex(ValueError,"aligned raw image"):
+            bridge.open_source("P1","J9",denoised="J10")
         self.cs.create_external_job.assert_not_called()
 
     def test_changed_denoised_mapping_and_legacy_runs_blocked_before_publication(self):

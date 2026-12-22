@@ -238,6 +238,54 @@ def same_exposure(row, ds, i):
         raise ValueError(f"Aligned image changed or mismatched for UID {row['uid']}")
 
 
+def validate_denoised_mapping(project, raw, denoised, *, automatic=False):
+    """Check plane identity across UIDs before sampling, training or publishing.
+
+    Different indices of one stack are valid. A complete passthrough may
+    be ignored during automatic discovery, but a mixed source is ambiguous.
+    Compare metadata only, including CryoSPARC's '>' project-relative paths.
+    """
+    root = None
+
+    def planes(src, slot):
+        nonlocal root
+        paths, indices = src.data[slot+"/path"], src.data[slot+"/idx"]
+        for key, i in src.rows.items():
+            name = os.fsdecode(paths[i]).removeprefix(">")
+            if not name or int(indices[i]) < 0:
+                raise ValueError(f"Invalid {slot} path or stack index in {src.endpoint} at source index {i}.")
+            name = os.path.normpath(name)
+            if os.path.isabs(name):
+                if root is None:
+                    root = os.path.normpath(project.dir).rstrip(os.sep) + os.sep
+                name = name.removeprefix(root)
+            yield key, (name, int(indices[i]))
+
+    aligned = dict(planes(raw, RAW))
+    raw_planes = set(aligned.values())
+    if denoised is not raw:
+        # Even shared UIDs can point to distinct raw files in the two jobs.
+        raw_planes.update(plane for _, plane in planes(denoised, RAW))
+    passthrough = automatic
+    seen = {}
+    alias = None
+    for key, plane in planes(denoised, DENOISED):
+        i = denoised.rows[key]
+        if plane in seen:
+            raise ValueError(f"{denoised.endpoint} uses the same denoised image for source indices "
+                             f"{seen[plane]} and {i}. Check the denoised job or use raw images.")
+        seen[plane] = i
+        passthrough = passthrough and aligned.get(key) == plane
+        if plane in raw_planes:
+            alias = i
+    if alias is not None:
+        if passthrough:
+            return False
+        raise ValueError(f"{denoised.endpoint} points to an aligned raw image at denoised source "
+                         f"index {alias}. Check the denoised job or use raw images.")
+    return True
+
+
 def _completed(src):
     """Identify the completed job run without any per-image filesystem access."""
     model = getattr(src.job, "model", None)
@@ -399,26 +447,56 @@ def _bin_raw(plane, factor):
 
 class UnusableImage(ValueError):
     """The file and geometry were valid, but the input cannot be normalized."""
+    problems = {
+        "constant": ("Constant pixels", "all pixels are equal"),
+        "near_constant": ("Nearly constant pixels", "pixel variation is within float32 rounding error"),
+        "nonfinite": ("NaN or infinity", "contains NaN or infinity"),
+    }
+
     def __init__(self, reason, filename=""):
-        if reason not in ("constant", "nonfinite"):
+        if not isinstance(reason, str) or reason not in self.problems:
             raise ValueError("Unknown image problem")
         self.reason = reason
-        detail = "all pixels are equal" if reason == "constant" else "contains NaN or infinity"
-        super().__init__(f"Invalid or constant image {Path(filename).name} ({detail}).")
+        name = f" {Path(filename).name}" if filename else ""
+        super().__init__(f"Invalid or constant image{name} ({self.problems[reason][1]}).")
 
 
-def check_pixels(plane, filename):
+def check_pixels(plane, filename=""):
     # A float32 reduction can give a nonzero standard deviation for a
     # constant plane. Check the actual input range, including NaNs.
-    lo, hi = plane.min(), plane.max()
-    if not (np.isfinite(lo) and np.isfinite(hi)):
+    lo, hi = float(plane.min()), float(plane.max())
+    if not (math.isfinite(lo) and math.isfinite(hi)):
         raise UnusableImage("nonfinite", filename)
     if lo == hi:
         raise UnusableImage("constant", filename)
+    # Resampling can introduce a few float32 steps of error on a flat
+    # background. Local normalization would amplify that into texture.
+    # Compare full range to signal magnitude, never an absolute intensity.
+    if hi-lo <= 4 * float(np.finfo(np.float32).eps) * max(abs(lo), abs(hi)):
+        raise UnusableImage("near_constant", filename)
+
+
+@contextlib.contextmanager
+def open_mrc(path, filename, *, permissive=False):
+    """Map a real-valued MRC. Structural and read errors must stop the run."""
+    import mrcfile
+    name = Path(filename).name
+    try:
+        handle = mrcfile.mmap(path, mode="r", permissive=permissive)
+    except (ValueError, OverflowError, EOFError, OSError) as exc:
+        raise ValueError(f"Cannot read MRC {name}. Check the header, file size and access. "
+                         "The file may be truncated.") from exc
+    with handle:
+        # In permissive mode mrcfile may warn and leave data unset instead
+        # of raising on a short file or an unsupported header.
+        if handle.data is None or not handle.data.size:
+            raise ValueError(f"Cannot read MRC data for {name}. Check for a truncated file or invalid header.")
+        if handle.data.dtype.kind not in "fiu":
+            raise ValueError(f"Unsupported MRC data type for {name}. Use a real-valued micrograph.")
+        yield handle
 
 
 def load_plane(project, info, native, factor, override, denoised=False):
-    import mrcfile
     h, w = native["native_shape"]
     bh, bw = h//factor, w//factor
     if not min(bh, bw):
@@ -426,15 +504,15 @@ def load_plane(project, info, native, factor, override, denoised=False):
     with contextlib.ExitStack() as stack:
         with _source_lock:
             path = stack.enter_context(local_file(project, info["file"], override))
-        f = stack.enter_context(mrcfile.mmap(path, mode="r", permissive=True))
+        f = stack.enter_context(open_mrc(path, info["file"], permissive=True))
         plane, idx = f.data, info["idx"]
         if plane.ndim == 3 and idx < len(plane):
             plane = plane[idx]
         elif plane.ndim != 2 or idx:
-            raise ValueError("Invalid MRC stack index")
+            raise ValueError(f"Invalid MRC stack index {idx} for {Path(info['file']).name}")
         if list(plane.shape) != info["native_shape"] or tuple(int(getattr(f.header, k)) for k in
                 ("mapc","mapr","maps")) != (1,2,3):
-            raise ValueError("MRC shape or axis order disagrees with the source")
+            raise ValueError(f"MRC shape or axis order disagrees with the source for {Path(info['file']).name}")
         if denoised:
             from PIL import Image
             check_extent(native,info)
@@ -714,6 +792,12 @@ def _source_defocus(raw, items):
     return result
 
 
+def _preview_revision(item, revisions):
+    """Bind a server-side preview to its raw and optional denoised plane."""
+    return (revisions, item["file"], item["idx"], item["native_shape"],
+            item["native_psize_A"], item.get("denoised_input"))
+
+
 def _gallery_rows(raw, extras, rows, data, args):
     """Revalidate every displayed slot, then replace requested slots without moving others."""
     if not isinstance(args.selection,list) or len(args.selection)!=min(args.limit,len(rows)):
@@ -899,11 +983,9 @@ def prepare(project, args):
         extras["denoised"] = source(project, args.denoised, "exposure", [RAW,DENOISED],
                                     field="denoised", review_ctf=review_ctf)
     elif auto and DENOISED+"/path" in columns(raw.data):
-        # Imported micrographs sometimes expose the very same MRC under both
-        # slots. Do not describe that alias as an independently denoised view.
-        if not (np.array_equal(raw.data[RAW+"/path"],raw.data[DENOISED+"/path"])
-                and np.array_equal(raw.data[RAW+"/idx"],raw.data[DENOISED+"/idx"])):
-            extras["denoised"] = raw
+        extras["denoised"] = raw
+    if "denoised" in extras and not validate_denoised_mapping(project, raw, extras["denoised"], automatic=auto):
+        del extras["denoised"]
     endpoints = {k: v.endpoint for k,v in extras.items()}
     revisions = _revisions(raw,extras.get("denoised"))
     rows = list(raw.rows.items())[args.offset:]
@@ -927,8 +1009,11 @@ def prepare(project, args):
     elif args.limit:
         rows = rows[:args.limit]
     items = []
-    for key,i in rows:
+    for slot,(key,i) in enumerate(rows):
         item = _exposure_info(raw,extras,key,i)
+        if exact and args.selection[slot]["source_index"] == i:
+            if args.selection[slot].get("image_revision") != _preview_revision(item,revisions):
+                raise ValueError(f"Image at source index {i} changed. Preview the images again.")
         if match_training or exact or getattr(args,"gallery",False):
             item["source_index"] = i
         items.append(item)
@@ -982,7 +1067,8 @@ def _gallery(project, manifest, extras, override):
     rows, planes = [], []
     for item in manifest["images"]:
         key = item["uid"]
-        row = dict(source_index=item["source_index"],uid=key,filename=Path(item["file"]).name)
+        row = dict(source_index=item["source_index"],uid=key,filename=Path(item["file"]).name,
+                   image_revision=_preview_revision(item,manifest.get("source_revisions",{})))
         if "df1_A" in item:
             row.update(df1_A=item["df1_A"],df2_A=item["df2_A"])
         if "ref_uids" in item:
@@ -994,11 +1080,17 @@ def _gallery(project, manifest, extras, override):
         planes.append((info,native))
 
     use_denoised = denoised is not None
+    needs_raw = use_denoised and manifest["review"]["mode"] != "filament"
     def read(slot):
         if type(slot) is not int or not 0<=slot<len(planes):
             raise ValueError("Unknown preview image")
         info,native = planes[slot]
-        return load_plane(project, info, native, factor, override, use_denoised)
+        image = load_plane(project, info, native, factor, override, use_denoised)
+        if needs_raw:
+            # The particle editor also saves the aligned plane. Flag the slot
+            # while it can still be replaced, even if its preview looks good.
+            load_plane(project, native, native, factor, override)
+        return image
     return manifest["review"],rows,read
 
 
@@ -1177,7 +1269,7 @@ def skip_reason(event):
     if "skip_reason" not in event:
         return None
     reason = event["skip_reason"]
-    if reason not in ("constant", "nonfinite") or event.get("xy") != []:
+    if not isinstance(reason, str) or reason not in UnusableImage.problems or event.get("xy") != []:
         raise ValueError("Invalid skipped micrograph record")
     return reason
 
@@ -1185,7 +1277,7 @@ def skip_reason(event):
 def skip_summary(skipped, images):
     """Keep dashboard and job warnings short even for a large masked region."""
     parts = []
-    for reason, label in (("constant", "Constant pixels"), ("nonfinite", "NaN or infinity")):
+    for reason, (label, _) in UnusableImage.problems.items():
         indices = [images[i].get("source_index", i) for i, why in skipped.items() if why == reason]
         if indices:
             examples = ", ".join(map(str, indices[:8]))
@@ -1281,7 +1373,7 @@ def read_picks(path, images, *, complete=False, with_scores=False, skipped=None)
                 raise ValueError("Expected numeric x_frac and y_frac")
             return x, y
         coords = np.fromiter(map(pair,picks), dtype=np.dtype((np.float64,2)), count=len(picks))
-    coords = _pick_coordinates(indices, coords)
+    coords = _pick_coordinates(indices, coords, segments)
     if with_scores:
         result = {k:np.concatenate(v) if v else _score_vector([],k) for k,v in stats.items()}
         if segments:
@@ -1291,7 +1383,7 @@ def read_picks(path, images, *, complete=False, with_scores=False, skipped=None)
     return indices, coords, diameter
 
 
-def _pick_coordinates(indices, coords):
+def _pick_coordinates(indices, coords, segments=None):
     if coords.shape != (len(indices), 2) or coords.dtype.kind not in "fiu":
         raise ValueError("Expected one numeric [x_frac,y_frac] pair per pick")
     if not np.all((coords >= 0) & (coords < 1)):
@@ -1299,9 +1391,12 @@ def _pick_coordinates(indices, coords):
     coords = coords.astype(np.float32)
     if (coords >= 1).any():
         raise ValueError("Coordinate rounds outside the exposure at float32 precision")
-    order = np.lexsort((coords[:,1],coords[:,0],indices))
-    same_field = indices[order[1:]] == indices[order[:-1]]
-    if np.any(same_field & np.all(coords[order[1:]] == coords[order[:-1]],axis=1)):
+    # Distinct filaments may cross at exactly the same centre. event_columns
+    # already guarantees a unique uint64 identifier per track across exposures.
+    group = np.concatenate(segments["filament/filament_uid"]) if segments else indices
+    order = np.lexsort((coords[:,1],coords[:,0],group))
+    same_group = group[order[1:]] == group[order[:-1]]
+    if np.any(same_group & np.all(coords[order[1:]] == coords[order[:-1]],axis=1)):
         raise ValueError("Duplicate pick at CryoSPARC coordinate precision")
     return coords
 
@@ -1369,6 +1464,8 @@ def reload_source(project, manifest, *, review_ctf=False, labels_only=False):
         src.denoised = source(project, endpoint, "exposure", [RAW,DENOISED],
                               optional if fallback else [], review_ctf=review_ctf and fallback)
     _validate_snapshot(src,manifest,labels_only=labels_only or review_ctf)
+    if src.denoised is not None and not (labels_only or review_ctf):
+        validate_denoised_mapping(project, src, src.denoised)
     return src
 
 
@@ -1766,7 +1863,7 @@ def _training_labels(training, project_id, filament):
             or any(type(i) is not int or not 0<=i<limit for i in rows)):
         raise ValueError("Expected picks on training images only")
     rows = np.asarray(rows,dtype=np.intp)
-    return SimpleNamespace(manifest=manifest,rows=rows,xy=_pick_coordinates(rows,np.asarray(xy)),
+    return SimpleNamespace(manifest=manifest,rows=rows,xy=_pick_coordinates(rows,np.asarray(xy),segments),
                            segments=segments)
 
 

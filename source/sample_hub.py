@@ -740,8 +740,17 @@ class Hub:
                 raise ValueError('Production input differs from the reviewed image type.')
             mp = folder/'manifest.json'
             if mp.exists():
-                if read_json(mp)!=manifest:
+                saved = read_json(mp)
+                if saved!=manifest:
+                    if is_relion(s):
+                        # open_source already checked each resolved file. Explain
+                        # changed images without another filesystem scan.
+                        from relion_bridge import check_revision
+                        for old, current in zip(saved['images'], items):
+                            if old['uid'] == current['uid']:
+                                check_revision(old, current['image_revision'])
                     raise ValueError('Production source changed. Start another run.')
+                del saved
             elif (folder/'picks.commit.json').exists() or (folder/'picks.jsonl').exists():
                 raise ValueError('The original source manifest is missing. Start a new run.')
             else:
@@ -864,7 +873,9 @@ class Hub:
                     run.finish(folder/'picks.jsonl',cfg['diameter'])
                 elif is_relion(s):
                     import relion_export
+                    from relion_bridge import project_dir, verify_images
                     self.update(folder,status='verifying')
+                    verify_images(project_dir(self.relion_root,manifest['project']),items)
                     output=relion_export.export(folder,manifest,folder/'relion')
                     self.update(folder,relion_output=output)
                     if cfg.get('create_relion'):

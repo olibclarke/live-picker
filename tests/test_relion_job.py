@@ -71,6 +71,20 @@ class NativeJobTests(unittest.TestCase):
         command.assert_not_called()
         self.assertFalse((self.project / "External").exists())
 
+    @patch.object(relion_job, "_tools")
+    def test_publication_requires_original_file_revisions(self, tools):
+        item = self.manifest["images"][1]
+        saved = item.pop("image_revision")
+        with self.assertRaisesRegex(ValueError, "older RELION run.*Start a new run"):
+            self.publish()
+        item["image_revision"] = saved
+        image = self.project / self.data.files[1]
+        image.write_bytes((self.project / self.data.files[2]).read_bytes())
+        with self.assertRaisesRegex(ValueError, "mic 1.mrc changed"):
+            self.publish()
+        tools.assert_not_called()
+        self.assertFalse((self.project / "External").exists())
+
     @patch.object(relion_job, "_tools", return_value=("relion_pipeliner", 4))
     @patch.object(relion_job, "_run")
     def test_preexisting_job_or_corrupt_copy_never_scheduled(self, command, tools):

@@ -27,6 +27,7 @@ from torch import nn
 import torch.nn.functional as F
 
 import fast_crops
+from cs_bridge import check_pixels
 
 RECIPE='yolo11n-centers-1'
 DEFAULT_THRESHOLD=.60
@@ -214,9 +215,9 @@ def _model(weights,device,seed,pretrained=True):
 
 
 def _check_image(image):
-    if (not isinstance(image,np.ndarray) or image.ndim!=2 or image.dtype!=np.float32
-            or min(image.shape)<2 or not np.isfinite(image).all() or not np.ptp(image)):
+    if not isinstance(image,np.ndarray) or image.ndim!=2 or image.dtype!=np.float32 or min(image.shape)<2:
         raise ValueError('YOLO expects a finite, nonconstant float32 micrograph')
+    check_pixels(image)
 
 
 def geometry(shape,diameter):

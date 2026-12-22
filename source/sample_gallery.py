@@ -53,6 +53,9 @@ class Gallery:
         self.lock = Lock()
         self.pages = OrderedDict()
         self.cache = OrderedDict()
+        # Unchanged slots keep their keys across shuffles. A successful
+        # retry clears a failure for every page still showing that image.
+        self.failed = set()
         # Image reads never occupy the annotation worker. Limit concurrent MRC
         # mappings and prevent a burst of browser requests from flooding storage.
         self.readers = BoundedSemaphore(2)
@@ -62,6 +65,8 @@ class Gallery:
         while self.pages and (len(self.pages)>6 or
                               now-next(iter(self.pages.values())).touched>3600):
             self.pages.popitem(last=False)
+            if self.failed:
+                self.failed.intersection_update(key for p in self.pages.values() for key in p.keys)
 
     def get(self,token):
         with self.lock:
@@ -111,9 +116,13 @@ class Gallery:
         with self.lock:
             self.pages[token] = page
             self._prune()
-        return dict(token=token,rows=[dict(row,image=f'/api/gallery/{key}.jpg')
-                                     for row,key in zip(rows,keys,strict=True)],
-                    replaced=changed,notice=notice)
+        # Revalidation metadata may contain private paths and file identifiers.
+        public = []
+        for row,key in zip(rows,keys,strict=True):
+            entry = dict(row,image=f'/api/gallery/{key}.jpg')
+            entry.pop('image_revision',None)
+            public.append(entry)
+        return dict(token=token,rows=public,replaced=changed,notice=notice)
 
     def thumbnail(self,key):
         with self.readers:
@@ -131,8 +140,12 @@ class Gallery:
             try:
                 data = _jpeg(page.read(slot))
             except Exception as exc:
+                with self.lock:
+                    if key not in self.cache and any(key in p.keys for p in self.pages.values()):
+                        self.failed.add(key)
                 raise ValueError('Could not read this image. Replace it or check the source.') from exc
             with self.lock:
+                self.failed.discard(key)
                 self.cache[key] = data
                 while len(self.cache)>512:
                     self.cache.popitem(last=False)
@@ -144,6 +157,11 @@ class Gallery:
             raise ValueError('Choose the images in the preview again.')
         page = self.get(request['token'])
         slots = _slots(request['slots'],len(page.rows))
+        with self.lock:
+            for slot in slots:
+                if page.keys[slot] in self.failed:
+                    index = page.rows[slot]['source_index']
+                    raise ValueError(f'Preview failed at source index {index}. Retry, replace or exclude this image.')
         if (slots!=sorted(slots) or len(slots)!=options['limit'] or
                 sum(i<page.options['training'] for i in slots)!=options['training']):
             raise ValueError('The preview and training selection differ. Preview again.')

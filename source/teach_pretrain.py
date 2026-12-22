@@ -63,28 +63,42 @@ def _selections(crops, steps):
     return rows
 
 
-def fit(fields, diameter_px, device, progress, *, total_fields, total_positives=None, seed=None):
+def fit(fields, diameter_px, device, progress, *, total_fields, total_positives=None, seed=None,
+        skipped_counts=None):
     """Train one model and optimizer across bounded chunks.
 
     fields yields (image, xy_centres, optional_junk_mask) in working pixels.
     Pass the micrographs in shuffled order to mix acquisition conditions.
     progress(completed_fields, completed_centres, steps) can raise to stop.
+    skipped_counts() reports confirmed unusable fields and their centres as
+    the stream is read. Every other planned field and centre must be present.
     """
     if total_fields < 1 or (total_positives is not None and total_positives < total_fields):
         raise ValueError('Pretraining needs at least one positive per micrograph')
+
+    def expected():
+        skipped, removed = skipped_counts() if skipped_counts else (0, 0)
+        if not 0 <= skipped <= removed or (not skipped and removed):
+            raise ValueError('Invalid pretraining skip counts')
+        return total_fields-skipped, None if total_positives is None else total_positives-removed
+
     device = torch.device(device)
     seed = y.SEED if seed is None else seed
     net = None
     done = positives = junk_fields = steps = 0
     for train, labels, junk in _chunks(fields, diameter_px):
         n = sum(map(len, labels.values()))
-        if done + len(train) > total_fields or (total_positives is not None and positives + n > total_positives):
+        usable, target = expected()
+        if done + len(train) > usable or (target is not None and positives + n > target):
             raise ValueError('Pretraining input counts changed')
         # Allocate at least one pass over the picks and at least as many
         # updates as the interactive fit. The cosine decay spans the whole run.
-        before, count, total = ((positives, n, total_positives) if total_positives is not None
-                                else (done, len(train), total_fields))
-        share = round(y.STEPS * (before + count) / total) - round(y.STEPS * before / total)
+        before, count, total = ((positives, n, target) if target is not None
+                                else (done, len(train), usable))
+        # A late skip shrinks the denominator. Account for steps already
+        # taken so the last chunk still reaches the interactive fit budget.
+        prior = steps if usable < total_fields else round(y.STEPS * before / total)
+        share = round(y.STEPS * (before + count) / total) - prior
         updates = max(share, math.ceil(n / (y.BATCH - bool(junk))))
         for start in range(0, updates, STEPS_PER_SLOT):
             end = min(start + STEPS_PER_SLOT, updates)
@@ -125,7 +139,8 @@ def fit(fields, diameter_px, device, progress, *, total_fields, total_positives=
                     del crops, selections
             progress(done, positives, steps)
         del train, labels, junk
-    if done != total_fields or (total_positives is not None and positives != total_positives):
+    usable, target = expected()
+    if not done or done != usable or (target is not None and positives != target):
         raise ValueError('Pretraining input counts changed or there are no positive centres')
     net.zero_grad(set_to_none=True)
     info = dict(fields=done, positives=positives, steps=steps, junk_fields=junk_fields,

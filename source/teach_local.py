@@ -12,6 +12,7 @@ from threading import Lock
 
 import numpy as np
 
+from cs_bridge import check_pixels
 from teach_session import Source
 
 SUFFIXES = {'.mrc','.mrcs','.npy','.tif','.tiff'}
@@ -99,8 +100,7 @@ class Frame:
                 result = binned.mean(axis=(1,3),dtype=np.float32)
             else:
                 result = np.array(a,dtype=np.float32,copy=True,order='C')
-        if not np.isfinite(result).all() or not np.ptp(result):
-            raise ValueError(f'Invalid or constant values in {self.path.name}')
+        check_pixels(result, self.path.name)
         return result
 
 

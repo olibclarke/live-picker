@@ -42,10 +42,12 @@ class SetupTests(unittest.TestCase):
                             diameter_A=70,fields=3,training=2,offset=1,pretrain=True)
         self.fit = self.enterContext(patch('teach_pretrain.fit',side_effect=self.training))
 
-    def training(self,fields,diameter,device,progress,*,total_fields,total_positives):
+    def training(self,fields,diameter,device,progress,*,total_fields,total_positives,skipped_counts):
         self.assertEqual((diameter,total_fields,total_positives),(70.,4,4))
+        self.assertEqual([c.args[1]['idx'] for c in self.read.call_args_list],[1,2,3])
         self.assertEqual(len(list(fields)),4)
-        self.assertEqual(sorted(c.args[1]['idx'] for c in self.read.call_args_list),[0,4,5,6])
+        self.assertEqual(skipped_counts(),(0,0))
+        self.assertEqual(sorted(c.args[1]['idx'] for c in self.read.call_args_list[3:]),[0,4,5,6])
         progress(4,4,160)
         return torch.nn.Linear(1,1),dict(steps=160,fields=4,positives=4)
 
@@ -79,6 +81,39 @@ class SetupTests(unittest.TestCase):
         session.edit(dict(op='undo',version=session.version,sample='minor'))
         self.assertIsNone(session.start_model)
         self.assertEqual(session.library.list('particle'),[model])
+
+    def test_invalid_reserved_image_stops_before_training(self):
+        self.read.side_effect = [np.zeros((160,192),dtype=np.float32)]*2 + [cs.UnusableImage('constant')]
+        self.hub.handle(self.check())
+        self.assertIn('Reserved source index 3',self.finish()['error'])
+        self.fit.assert_not_called()
+        self.assertEqual(list(self.root.iterdir()),[])
+
+    def test_training_skip_counts_survive_reopening_and_keep_holdout_clean(self):
+        original = self.read.side_effect
+        def read(*args):
+            if args[1]['idx']==5:
+                raise cs.UnusableImage('nonfinite')
+            return original(*args)
+        def train(fields,diameter,device,progress,*,total_fields,total_positives,skipped_counts):
+            self.assertEqual((total_fields,total_positives),(4,4))
+            self.assertEqual(len(list(fields)),3)
+            self.assertEqual(skipped_counts(),(1,1))
+            progress(3,3,160)
+            state = self.hub.status()['pretraining']
+            self.assertEqual((state['done'],state['total'],state['target'],state['skipped_fields']),(3,3,3,1))
+            return torch.nn.Linear(1,1),dict(steps=160,fields=3,positives=3)
+        self.read.side_effect = read
+        self.fit.side_effect = train
+        self.hub.handle(self.check())
+        result = self.finish()
+        self.assertIsNone(result['error'])
+        self.assertIn('Skipped 1',result['result'])
+        self.hub.open('minor')
+        s = self.hub.sample.pretraining
+        self.assertEqual((s['fields'],s['positives'],s['skipped_fields'],s['skipped_positives']),(3,3,1,1))
+        self.assertEqual(s['skipped_indices'],[5])
+        self.assertEqual([m['source_index'] for m in self.hub.sample.rows],[1,2,3])
 
     def test_yolo_run_cutoff_is_separate_from_preview_and_frozen_on_resume(self):
         self.hub.handle(self.check())

@@ -16,6 +16,7 @@ import torch
 
 import filament_yolo
 import filament_fit
+from cs_bridge import UnusableImage
 from filament_native import event_columns
 from filament_production import setup, snapshot, load, training_picks
 from filament_geometry import arc_length_A
@@ -138,6 +139,11 @@ class FilamentProductionTests(unittest.TestCase):
                     self.assertEqual(predict(a,cutoff), [t for t in paths if t['score']>=cutoff])
             self.assertRaises(ValueError, predict, a[:-1])
             self.assertRaises(ValueError, predict, np.full_like(a,np.nan))
+            almost = np.full_like(a, .1)
+            almost[0,0] = np.nextafter(almost[0,0], np.float32(1))
+            with self.assertRaises(UnusableImage) as caught:
+                predict(almost)
+            self.assertEqual(caught.exception.reason, 'near_constant')
             self.assertRaises(ValueError, predict, a,float('nan'))
             self.assertRaises(ValueError, load, self.root, dict(meta,spacing=3.))
             (self.root/'model.npz').write_bytes(b'changed')

@@ -114,6 +114,55 @@ class MetalUITests(unittest.TestCase):
         self.assertEqual(page.inner_text('#runs .inspect-warning'),run['inspect_warning'])
         self.assertFalse(self.errors)
 
+    def test_failed_gallery_images_retry_replace_and_submit_only_checked_slots(self):
+        from io import BytesIO
+        from PIL import Image
+        jpeg = BytesIO()
+        Image.new('L',(12,12)).save(jpeg,'JPEG')
+        page = self.page
+        self.hub.update(sample=None,samples=[],relion=None,connected=True,probe=True,gallery=True)
+        attempts, prepared = [], []
+        def respond(route):
+            if route.request.method!='POST':
+                return route.fallback()
+            body = route.request.post_data_json
+            if body['action']=='gallery':
+                ids = [0,3,2] if body.get('replace')==[1] else [0,1,2]
+                rows = [dict(uid=str(i),source_index=i,image=f'/api/gallery/{i}.jpg') for i in ids]
+                return route.fulfill(json=dict(project='P1',job='J1:exposures',training=1,count=6,
+                    native_psize_A=1,bin=1,gallery=dict(token='page',rows=rows)))
+            if body['action']=='prepare':
+                prepared.append(body)
+            route.fulfill(json=self.hub)
+        def preview(route):
+            name = route.request.url.split('/')[-1]
+            attempts.append(name)
+            if name in ('1.jpg','2.jpg') or (name=='0.jpg' and attempts.count(name)==1):
+                return route.fulfill(status=400,body='unavailable')
+            return route.fulfill(content_type='image/jpeg',body=jpeg.getvalue())
+        page.route('**/api/hub',respond)
+        page.route('**/api/gallery/*',preview)
+        page.reload()
+        for field,value in [('project','P1'),('job','J1'),('field-count','3'),('diameter-A','100')]:
+            page.fill('#'+field,value)
+        page.click('#preview-images')
+        page.wait_for_function("document.querySelectorAll('#micrograph-grid img[data-failed]').length===3")
+        self.assertEqual(page.locator('.include-image:checked').count(),0)
+        self.assertTrue(page.is_disabled('#gallery-load'))
+        self.assertTrue(page.is_disabled('#prepare'))
+        page.click('[data-slot="0"] .micrograph-image')
+        page.wait_for_selector('[data-slot="0"] img[data-loaded]')
+        self.assertTrue(page.is_checked('[data-slot="0"] .include-image'))
+        self.assertTrue(page.is_enabled('#gallery-load'))
+        page.click('[data-slot="1"] .replace-image')
+        page.wait_for_selector('[data-index="3"] img[data-loaded]')
+        self.assertTrue(page.is_disabled('[data-slot="2"] .include-image'))
+        page.click('#gallery-load')
+        page.wait_for_selector('#micrographs',state='hidden')
+        self.assertEqual(prepared[0]['gallery']['slots'],[0,1])
+        self.assertEqual((prepared[0]['fields'],prepared[0]['training']),(2,1))
+        self.assertFalse(self.errors)
+
     def test_other_devices_preserve_existing_launch(self):
         del self.sample['neural_engine']
         self.hub.update(mps=False,cuda=True)

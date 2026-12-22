@@ -75,6 +75,65 @@ class ConnectedTests(unittest.TestCase):
         self.assertIsNone(state["error"])
         return state["runs"][0]
 
+    def test_automatic_denoising_ignores_only_complete_aligned_passthrough(self):
+        probe = dict(self.options,action="probe")
+        raw_name = self.raw[cs.RAW+"/path"][0]
+        self.paired[cs.DENOISED+"/path"] = [raw_name,"J3/den.mrcs"]
+        self.paired[cs.DENOISED+"/idx"] = [1,1]
+        with self.assertRaisesRegex(ValueError,"aligned raw image"):
+            self.hub.handle(probe)
+        self.paired[cs.DENOISED+"/path"] = [raw_name]*2
+        self.paired[cs.DENOISED+"/idx"] = [1,0]
+        self.assertIsNone(self.hub.handle(probe)["denoised"])
+        self.paired[cs.DENOISED+"/idx"] = [0,1]
+        with self.assertRaisesRegex(ValueError,"aligned raw image"):
+            self.hub.handle(probe)
+        self.assertIsNone(self.hub.handle(dict(probe,auto_denoised=False))["denoised"])
+        self.planes.assert_not_called()
+
+    def test_preview_pins_denoised_planes_and_job_revision(self):
+        from sample_gallery import Gallery
+        opt = dict(project="P1",job="J3",folder=None,diameter=40,training=1,limit=2,
+                   auto_denoised=True,probe=True)
+        review,rows,read = cs.export_subset(**opt,gallery=True)
+        page = Gallery().register(opt,review,rows,read)
+        self.assertNotIn("image_revision",page["rows"][0])
+        cs.export_subset(**opt,selection=rows)
+        self.paired[cs.DENOISED+"/idx"] = [1,0]
+        with self.assertRaisesRegex(ValueError,"Preview the images again"):
+            cs.export_subset(**opt,selection=rows)
+        self.paired[cs.DENOISED+"/idx"] = [0,1]
+        self.jobs["J3"].model = SimpleNamespace(completed_count=2)
+        with self.assertRaisesRegex(ValueError,"Preview the images again"):
+            cs.export_subset(**opt,selection=rows)
+        self.planes.assert_not_called()
+
+    def test_denoised_preview_validates_only_planes_needed_for_loading(self):
+        opt = dict(project="P1",job="J3",folder=None,diameter=40,training=1,limit=2,
+                   auto_denoised=True,probe=True,gallery=True)
+        _,_,read = cs.export_subset(**opt)
+        self.planes.assert_not_called()
+        good = np.arange(160*192,dtype=np.float32).reshape(160,192)
+        self.planes.side_effect = [good,cs.UnusableImage("constant"),good,good+1]
+        with self.assertRaises(cs.UnusableImage):
+            read(0)
+        np.testing.assert_array_equal(read(1),good)
+        self.planes.side_effect = [good]
+        _,_,fil_read = cs.export_subset(**opt,mode="filament",spacing_A=20)
+        np.testing.assert_array_equal(fil_read(0),good)
+
+    def test_production_accepts_the_review_pixel_roundoff_but_not_mixed_sampling(self):
+        from batch_runner import _geometry
+        pixel = np.float32(1.25)
+        self.raw[cs.RAW+"/psize_A"][1] = np.nextafter(pixel,np.float32(2))
+        self.hub.handle(dict(self.options,action="probe",job="J2"))
+        manifest,_ = cs.open_source("P1","J2",bin=2)
+        self.assertEqual(_geometry(manifest["images"],2),((80,96),2.5))
+        self.raw[cs.RAW+"/psize_A"][1] = 1.251
+        manifest,_ = cs.open_source("P1","J2",bin=2)
+        with self.assertRaisesRegex(ValueError,"pixel size"):
+            _geometry(manifest["images"],2)
+
     def test_probe_has_no_image_or_job_io(self):
         for name,auto,den in [('J2',True,None),('J3',True,'J3:exposures'),('J3',False,None)]:
             result = self.hub.handle(dict(self.options,action="probe",job=name,auto_denoised=auto))

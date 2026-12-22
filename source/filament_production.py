@@ -18,7 +18,7 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import gaussian_filter
 
-from cs_bridge import positive, uid
+from cs_bridge import check_pixels, positive, uid
 import filament_cnn as cnn
 import filament_join
 import filament_native
@@ -209,9 +209,9 @@ def load(folder, meta, device='cpu', *, keep_curve=False, mixed=None):
     step = settings['spacing']/settings['psize_A']
 
     def prepare_image(a):
-        if (not isinstance(a,np.ndarray) or list(a.shape) != settings['shape']
-                or a.dtype != np.float32 or not np.isfinite(a).all() or not a.std()):
+        if not isinstance(a,np.ndarray) or list(a.shape) != settings['shape'] or a.dtype != np.float32:
             raise ValueError('Invalid binned filament micrograph')
+        check_pixels(a)
         return Frame.prepare(a, width)
 
     def paths_from_ridge(a, threshold, exposure_uid, ridge):

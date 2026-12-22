@@ -2,6 +2,7 @@
 """RELION import, selection, metadata, confinement and numerical regressions."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -123,6 +124,50 @@ class RelionBridgeTests(unittest.TestCase):
         self.star.write_text(self.star.read_text()+'# updated optics\n')
         with self.assertRaisesRegex(ValueError,'selection changed'):
             export_subset(**self.sample,offset=1,selection=rows,probe=True)
+
+    def test_failed_gallery_slot_blocked_across_shuffle_until_retry(self):
+        review,rows,read = export_subset(**self.sample,probe=True,gallery=True)
+        gallery = Gallery()
+        first = gallery.register(self.sample,review,rows,read)
+        key = first['rows'][1]['image'].split('/')[-1][:-4]
+        with patch.object(relion_bridge,'_image',side_effect=cs_bridge.UnusableImage('constant')):
+            with self.assertRaisesRegex(ValueError,'Could not read'):
+                gallery.thumbnail(key)
+        def selected(page):
+            return gallery.resolve(dict(token=page['token'],slots=[0,1,2]),self.sample)[0]
+        def replace(index):
+            more = export_subset(**self.sample,probe=True,gallery=True,selection=rows,replace=[index])
+            return gallery.register(self.sample,*more,previous=gallery.get(first['token']),replace=[index])
+        second = replace(2)
+        for page in (first,second):
+            with self.assertRaisesRegex(ValueError,'source index 1'):
+                selected(page)
+        self.assertNotEqual(selected(replace(1))[1]['uid'],rows[1]['uid'])
+        self.assertTrue(gallery.thumbnail(key))
+        self.assertEqual(selected(second)[1],rows[1])
+
+    def test_gallery_rechecks_only_images_actually_retained(self):
+        args = dict(self.sample, probe=True, gallery=True)
+        _, rows, _ = export_subset(**args)
+        all_images = dict(args, limit=len(self.files))
+        _, full, _ = export_subset(**all_images)
+        self.assertTrue(rows[1]['image_revision'])
+        replacement = self.project/'replacement.mrc'
+        replacement.write_bytes((self.project/self.files[2]).read_bytes())
+        replacement.replace(self.project/self.files[1])
+        dest = self.base/'data'
+        with self.assertRaisesRegex(ValueError, 'mic 1.mrc changed since preview'):
+            export_subset(**self.sample, selection=rows, folder=dest)
+        self.assertFalse(dest.exists())
+        with self.assertRaisesRegex(ValueError, 'changed since preview'):
+            export_subset(**args, selection=rows, replace=[2])
+        # There are no spare images here, so slot 1 would keep its old thumbnail.
+        with self.assertRaisesRegex(ValueError, 'changed since preview'):
+            export_subset(**all_images, selection=full, replace=[1])
+        _, shuffled, _ = export_subset(**args, selection=rows, replace=[1])
+        self.assertNotEqual(shuffled[1]['uid'], rows[1]['uid'])
+        exported = export_subset(**self.sample, selection=shuffled, folder=dest)
+        self.assertEqual([r['uid'] for r in exported['images']], [r['uid'] for r in shuffled])
 
     def test_batch_threads_order_and_stable_identifiers(self):
         m, read = open_source(**self.source,bin=3)
@@ -311,15 +356,55 @@ class RelionBridgeTests(unittest.TestCase):
         self.assertFalse(dest.exists())
 
     def test_reader_validates_every_mrc(self):
-        m, read = open_source(**self.source,bin=2)
         second = self.project/self.files[1]
         with mrcfile.new(second,data=self.arrays[1,:,:300],overwrite=True) as out:
             out.voxel_size = 1
+        _, read = open_source(**self.source,bin=2)
         with self.assertRaisesRegex(ValueError,'dimensions'):
             read(1)
         with mrcfile.new(second,data=self.arrays[1],overwrite=True) as out:
             out.voxel_size = 2
+        _, read = open_source(**self.source,bin=2)
         with self.assertRaisesRegex(ValueError,'Pixel size'):
+            read(1)
+        with mrcfile.new(second,data=self.arrays[1].astype(np.complex64),overwrite=True):
+            pass
+        _, read = open_source(**self.source,bin=2)
+        with self.assertRaisesRegex(ValueError,'Unsupported MRC data type for mic 1.mrc'):
+            read(1)
+        second.write_bytes(b'truncated')
+        _, read = open_source(**self.source,bin=2)
+        with self.assertRaisesRegex(ValueError,'Cannot read MRC.*mic 1.mrc'):
+            read(1)
+
+    def test_replaced_image_same_size_and_mtime_keeps_uid_but_blocks_reads(self):
+        manifest, read = open_source(**self.source, bin=2)
+        image = self.project/self.files[1]
+        original = image.stat()
+        replacement = self.project/'replacement.mrc'
+        replacement.write_bytes((self.project/self.files[2]).read_bytes())
+        os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+        replacement.replace(image)
+        self.assertEqual(image.stat().st_size, original.st_size)
+        self.assertEqual(image.stat().st_mtime_ns, original.st_mtime_ns)
+        with self.assertRaisesRegex(ValueError,'mic 1.mrc changed'):
+            read(1)
+        with self.assertRaisesRegex(ValueError,'mic 1.mrc changed'):
+            relion_bridge.verify_images(self.project, manifest['images'])
+        fresh, read = open_source(**self.source, bin=2)
+        self.assertEqual(manifest['images'][1]['uid'], fresh['images'][1]['uid'])
+        self.assertNotEqual(manifest, fresh)
+        np.testing.assert_array_equal(read(1), read(2))
+
+    def test_edit_during_binning_is_detected_on_the_open_file(self):
+        _, read = open_source(**self.source, bin=2)
+        original = cs_bridge._bin_raw
+        def edit(plane, factor):
+            result = original(plane, factor)
+            image = self.project/self.files[1]
+            os.utime(image, ns=(image.stat().st_atime_ns, image.stat().st_mtime_ns + 10**9))
+            return result
+        with patch.object(cs_bridge, '_bin_raw', edit), self.assertRaisesRegex(ValueError, 'mic 1.mrc changed'):
             read(1)
 
     def test_project_star_and_image_confinement(self):

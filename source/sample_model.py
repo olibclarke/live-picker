@@ -14,6 +14,7 @@ from scipy.ndimage import gaussian_filter
 import torch
 
 from app import Session, replay, valid_threshold
+from cs_bridge import check_pixels
 from engine import anchor_metric, fit_head
 from hard_negative import correct_frozen, correct_head
 from model import STRIDE, OFFSET, load, save
@@ -38,8 +39,10 @@ def local_plane(folder, item, key):
     a = np.load(path,allow_pickle=False)
     if list(a.shape)!=item['shape'] or (key=='mask' and a.dtype!=bool):
         raise ValueError('Unexpected image or mask geometry')
-    if key!='mask' and (a.dtype!=np.float32 or not np.isfinite(a).all() or not a.std()):
-        raise ValueError('Expected a finite, nonconstant float32 image')
+    if key!='mask':
+        if a.dtype!=np.float32:
+            raise ValueError('Expected a float32 image')
+        check_pixels(a, path.name)
     return a
 
 

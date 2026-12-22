@@ -13,9 +13,10 @@ import numpy as np
 import torch
 
 import batch_runner
-from cs_bridge import UnusableImage, read_picks
+from cs_bridge import UnusableImage, read_picks, skip_summary
 from model import Picker
 from real_picker import binned_input, peaks
+from sample_model import local_plane
 
 
 class FixedPeaks(torch.nn.Module):
@@ -300,6 +301,39 @@ class BatchTests(unittest.TestCase):
         rows, _, _ = read_picks(self.path, self.items, complete=True, skipped=exported)
         np.testing.assert_array_equal(rows, [2, 4])
         self.assertEqual(exported, bad)
+
+    def test_saved_planes_skip_unusable_pixels_and_preserve_masks(self):
+        self.arrays[:2].fill(.1)
+        self.arrays[1,0,0] = np.nextafter(self.arrays[1,0,0], np.float32(1))
+        self.arrays[2,1,1] = np.nan
+        self.arrays[3] *= 1.e-26  # genuine contrast even when float32 variance underflows
+        for i, item in enumerate(self.items):
+            item.update(raw=f'{i}.npy', source_index=30+i)
+            np.save(self.root/item['raw'], self.arrays[i])
+        def read(i):
+            return local_plane(self.root, self.items[i], 'raw')
+        seen = []
+        def predict(a, threshold):
+            seen.append(a)
+            return [dict(x=12, y=9, score=.85)]
+        skipped = {}
+        self.assertTrue(self.invoke(net=None, read=read, predict_plane=predict, skipped=skipped))
+        np.testing.assert_array_equal(seen, self.arrays[3:])
+        self.assertEqual(skipped, {0:'constant', 1:'near_constant', 2:'nonfinite'})
+        self.assertIn('Nearly constant pixels at source index 31', skip_summary(skipped, self.items))
+        exported = {}
+        rows, _, _ = read_picks(self.path, self.items, complete=True, skipped=exported)
+        np.testing.assert_array_equal(rows, [3,4])
+        self.assertEqual(exported, skipped)
+        mask = np.ones(self.items[0]['shape'], bool)
+        np.save(self.root/'mask.npy', mask)
+        item = dict(self.items[0], mask='mask.npy')
+        np.testing.assert_array_equal(local_plane(self.root, item, 'mask'), mask)
+        # A corrupt archive is still an error, never a skippable plane.
+        np.save(self.root/item['raw'], mask)
+        with self.assertRaises(ValueError) as caught:
+            read(0)
+        self.assertNotIsInstance(caught.exception, UnusableImage)
 
     def test_skips_preserve_filament_schema_and_exposure_uids(self):
         self.arrays[:,0,0] = np.arange(5)

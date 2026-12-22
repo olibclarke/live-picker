@@ -231,7 +231,7 @@ form .actions {justify-content:flex-end}
 }
 .micrograph[data-pinned=true] {border-color:var(--accent)}
 .micrograph[data-included=false] {background:var(--bg);border-style:dashed}
-.micrograph[data-included=false] .micrograph-image {opacity:.42}
+.micrograph[data-included=false] .micrograph-image:has(img[data-loaded]) {opacity:.42}
 .micrograph[data-included=false] .badge {opacity:.5}
 .micrograph .row {font-size:13px;gap:6px;padding:7px 9px}
 .micrograph .micrograph-df {font-size:12px;color:var(--accent);font-variant-numeric:tabular-nums}
@@ -559,7 +559,7 @@ form .actions {justify-content:flex-end}
       <span class="micrograph-df" hidden></span>
       <span class="badge push"></span>
     </div>
-    <button class="micrograph-image" type="button"><span>Loading…</span><img alt="" loading="lazy" decoding="async"></button>
+    <button class="micrograph-image" type="button"><span>Loading…</span><img alt="" fetchpriority="low" decoding="async"></button>
     <div class="row micrograph-bar">
       <button type="button" class="pin-image" aria-pressed="false">
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 6 6-2 2-1-1-4 4-.5 3.5-7-7L7 9l4-4-1-1ZM7 13l-5 5"/></svg>
@@ -915,7 +915,7 @@ function render() {
     else bar.removeAttribute('value');
     put('pretrain-progress',[run.stopping?'Stopping…':run.phase,
       run.total && count(run.done)+' / '+count(run.total)+' micrographs',
-      run.target && count(run.target)+' picks',run.steps && count(run.steps)+' steps',
+      run.target && count(run.target)+' picks',run.steps && count(run.steps)+' steps',skippedTraining(run),
       duration(run.seconds)].filter(Boolean).join(' · '));
     $('cancel-pretrain').disabled=sending||stale||run.stopping||run.phase==='Saving model';
   }
@@ -975,7 +975,7 @@ function render() {
   const pre=s.pretraining;
   show($('pretrain-summary'),pre && ['Pretrained from '+pre.references,
     count(pre.positives)+' picks on '+count(pre.fields)+' other micrographs',
-    count(pre.fit.steps)+' steps',pre.mask_failures && count(pre.mask_failures)+' masks skipped'].filter(Boolean).join(' · '));
+    count(pre.fit.steps)+' steps',skippedTraining(pre),pre.mask_failures && count(pre.mask_failures)+' masks skipped'].filter(Boolean).join(' · '));
   put('sample',s.name);
   link($('sample-job-link'),s.job_url,'Open source');
   $('filament-row').hidden=$('spacing-metric').hidden=!filament;
@@ -1448,20 +1448,27 @@ function setupValues(){
   if (state.probe) values.auto_denoised=!values.denoised && $('auto-denoised').checked;
   return values;
 }
+function skippedTraining(pre){
+  return pre.skipped_fields && 'Skipped '+count(pre.skipped_fields)+' unusable '+
+    (pre.skipped_fields===1?'image':'images')+' and '+count(pre.skipped_positives)+
+    (pre.skipped_positives===1?' pick':' picks');
+}
 // A gallery is a server-resolved list of slots, separate from the full job.
 // Keep exposure UIDs as strings. Training/test membership belongs to the slot.
 const galleryDialog=$('micrographs'), grid=$('micrograph-grid');
 let gallery=null;
 function selectedImages(){
   const slots=[], shuffle=[];
-  let training=0;
+  let training=0,loading=0,failed=0;
   if (gallery) gallery.cards.forEach((card,i)=>{
+    if (card.failed) { failed++; return; }
     if (!card.include.checked) return;
+    if (card.loading) loading++;
     slots.push(i);
     if (i<gallery.training) training++;
     if (!card.pinned) shuffle.push(i);
   });
-  return {slots,training,shuffle};
+  return {slots,training,shuffle,loading,failed};
 }
 function galleryControls(locked){
   const pre=$('pretrain').checked;
@@ -1477,17 +1484,18 @@ function galleryControls(locked){
     put('prepare',pre ? (checkedSample?.plan_id?'Pretrain & open':'Check pretraining set') : 'Load sample');
     return;
   }
-  const {slots,training,shuffle}=selectedImages();
+  const {slots,training,shuffle,loading,failed}=selectedImages();
   const busy=locked || !!probeRequest || !enabled;
   const valid=training>0;
   const full=gallery.count<=gallery.offset+gallery.cards.length;
-  const summary=valid ? slots.length+' selected · '+training+' training · '+(slots.length-training)+' test' :
+  const summary=loading ? 'Checking '+loading+(loading===1?' selected image…':' selected images…') :
+    valid ? slots.length+' selected · '+training+' training · '+(slots.length-training)+' test' :
     'Include at least one training image.';
   put('selected-count',summary);
   put('gallery-selection',summary);
   $('gallery-selection').dataset.invalid=String(!valid);
   for(const key of ['prepare','gallery-load']) {
-    $(key).disabled=busy || !valid;
+    $(key).disabled=busy || !valid || loading>0;
     put(key,slots.length ? 'Load '+slots.length+(slots.length===1?' image':' images') : 'Load sample');
   }
   $('check-source').disabled=true;
@@ -1498,9 +1506,11 @@ function galleryControls(locked){
     stale ? 'Reconnecting to picker…' : state.busy ? 'Wait for the current task to finish.' :
     full ? 'All available images are shown. Uncheck images to leave them out.' :
     !shuffle.length ? 'Unpin or include an image to shuffle.' : gallery.notice;
-  show($('gallery-status'),notice);
+  const warning=failed && (failed===1?'1 preview failed and was excluded.':failed+' previews failed and were excluded.')+
+    (full?' Click to retry.':' Click to retry or replace the image.');
+  show($('gallery-status'),[warning,notice].filter(Boolean).join(' '));
   for (const c of gallery.cards) {
-    c.include.disabled=busy;
+    c.include.disabled=busy || c.failed;
     c.pin.disabled=busy || !c.include.checked;
     c.replace.disabled=busy || c.pinned || full;
     c.replace.title=full?'No other images available':c.pinned?'Unpin to replace':'Replace with another random micrograph';
@@ -1531,17 +1541,33 @@ function imageCard(i,training) {
   c.pin.onclick=()=>{c.pinned=!c.pinned; render();};
   c.replace.onclick=()=>requestGallery([i]);
   const image=find('img'), button=find('.micrograph-image');
-  image.onload=()=>{image.dataset.loaded='';};
+  function refresh(){
+    if (el.isConnected) galleryControls(sending||stale||!!state.busy||!(state.connected||state.relion));
+  }
+  image.onload=()=>{
+    image.dataset.loaded='';
+    c.loading=false;
+    // Images are requested even below the fold. Only the final selected
+    // thumbnail can enable loading the sample.
+    if (c.include.checked && !gallery?.cards.some(card=>card.include.checked && card.loading)) refresh();
+  };
   image.onerror=()=>{
     image.dataset.failed='';
+    c.loading=false;
+    c.failed=true;
+    c.reinclude=c.include.checked;
+    c.include.checked=false;
+    c.pinned=false;
     set(find('.micrograph-image span'),'Preview unavailable · Retry');
     button.title='Retry preview';
+    button.setAttribute('aria-label','Retry preview for index '+c.row.source_index);
+    refresh();
   };
   button.onclick=()=>{
     if (image.hasAttribute('data-failed')) {
-      delete image.dataset.failed;
-      set(find('.micrograph-image span'),'Loading…');
-      image.src=c.row.image;
+      if (sending || probeRequest) return;
+      load(c.row,c.reinclude);
+      refresh();
       return;
     }
     if (!image.hasAttribute('data-loaded')) return;
@@ -1549,8 +1575,9 @@ function imageCard(i,training) {
     $('gallery-zoom').querySelector('img').src=image.src;
     $('gallery-zoom').showModal();
   };
-  c.update=row=>{
-    if (c.row?.uid===row.uid && c.row.image===row.image) return;
+  function load(row,include){
+    c.loading=true;
+    c.failed=false;
     c.row=row;
     el.dataset.index=row.source_index;
     const label='Index '+row.source_index;
@@ -1558,7 +1585,7 @@ function imageCard(i,training) {
     c.include.setAttribute('aria-label','Include source index '+row.source_index+' for '+role.toLowerCase());
     c.pin.setAttribute('aria-label','Pin '+label);
     c.replace.setAttribute('aria-label','Replace '+label);
-    c.include.checked=true;
+    c.include.checked=include;
     show(find('small'),Number.isInteger(row.picks) && count(row.picks)+(row.picks===1?' pick':' picks'));
     const df=find('.micrograph-df'),a=row.df1_A,b=row.df2_A;
     const known=Number.isFinite(a)&&Number.isFinite(b)&&(a!==0||b!==0);
@@ -1570,6 +1597,10 @@ function imageCard(i,training) {
     delete image.dataset.failed;
     set(find('.micrograph-image span'),'Loading…');
     image.src=row.image;
+  }
+  c.update=row=>{
+    if (c.row?.uid===row.uid && c.row.image===row.image) return;
+    load(row,true);
   };
   return c;
 }
@@ -1844,8 +1875,8 @@ async function prepareSample(root){
   useCheckedOutputs(values,checkedSample);
   if (values.pretrain) values.plan_id=checkedSample.plan_id;
   if (gallery) {
-    const {slots,training}=selectedImages();
-    if (!training || !state.gallery) return;
+    const {slots,training,loading}=selectedImages();
+    if (!training || loading || !state.gallery) return;
     values.gallery={token:gallery.token,slots};
     values.fields=slots.length;
     values.training=training;

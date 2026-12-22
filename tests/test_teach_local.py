@@ -10,6 +10,7 @@ import mrcfile
 import numpy as np
 from PIL import Image
 
+from cs_bridge import UnusableImage
 from teach_local import FolderPicker, Frame, files_in, local_source
 from teach_session import TeachingRoom, TeachingSession
 
@@ -76,6 +77,12 @@ class LocalTests(unittest.TestCase):
         for value in (0.,np.nan,np.inf):
             np.save(self.den/"bad.npy", np.full(self.a.shape,value))
             self.assertRaises(ValueError, Frame.inspect(self.den/"bad.npy").read, 1)
+        almost = np.full_like(self.a, .1)
+        almost[0,0] = np.nextafter(almost[0,0], np.float32(1))
+        np.save(self.den/"bad.npy", almost)
+        with self.assertRaisesRegex(UnusableImage, 'bad.npy') as caught:
+            Frame.inspect(self.den/"bad.npy").read(1)
+        self.assertEqual(caught.exception.reason, 'near_constant')
 
     def test_sampling_diameter_and_training_limits(self):
         mrc(self.raw/"a.mrc", self.a)

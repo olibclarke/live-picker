@@ -40,9 +40,12 @@ class RankCalibrationTests(unittest.TestCase):
             self.assertFalse(net.training)
             self.assertEqual((len(images),len(marks),masks,diameter),(4,8,{},70.))
             self.assertTrue(all(m['kind']=='positive' for m in marks))
-            self.assertEqual(sorted(c.args[1]['idx'] for c in case.read.call_args_list),[0,4,5,6])
+            # The first three reads are reserved images, staged before fitting.
+            self.assertEqual(sorted(c.args[1]['idx'] for c in case.read.call_args_list[3:]),[0,4,5,6])
             for i, image in enumerate(expected):
                 np.testing.assert_array_equal(images[i],image)
+                idx = case.read.call_args_list[i+3].args[1]['idx']
+                np.testing.assert_array_equal(image,np.random.default_rng(idx).standard_normal((160,192),dtype=np.float32))
             return original(net,images,marks,masks,diameter)
 
         case.fit.side_effect = train

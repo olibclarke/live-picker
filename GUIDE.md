@@ -31,7 +31,7 @@ Use `--test-connection` to verify access without creating a job. Filaments and I
 
 1. Choose **New sample** and select **Single particles** or **Filaments**. Enter the diameter or filament width in Å. Filament spacing defaults to half the width.
 2. For CryoSPARC, paste a job link or select a project and enter a job ID. Any completed exposure output with `micrograph_blob` can supply aligned images. Try Patch CTF, Micrograph Denoiser or Curate Exposures. Use **Check source** to see counts and sampling. If there are multiple outputs, choose **Micrograph output** or enter e.g. `J12:exposures_accepted`. For [RELION](#relion), select a micrograph STAR.
-3. Start with eight images and reserve some for testing. Choose **Preview images**. Pin good examples, uncheck unwanted images or choose **Shuffle unpinned** to draw replacements from the source. Only field 1 trains a filament model.
+3. Start with eight images and reserve some for testing. Choose **Preview images**. Pin good examples, uncheck unwanted images or choose **Shuffle unpinned** to draw replacements from the source. Failed previews are unchecked. Retry or replace them if needed. Only field 1 trains a filament model.
 4. Choose **Load sample**. **Allow more than 32 images** raises the interactive limit to 256. If the working pixel size is too coarse, reduce the sample size. These choices leave the full production input unchanged.
 
 The picker uses denoised images when available. Under **Advanced** you can change this or provide a separate job. For single particles, available CryoSPARC junk mask interiors supply weak training negatives. Override or disable them here. To exclude masked picks at extraction use CryoSPARC **Extract From Micrographs**.
@@ -40,7 +40,7 @@ The picker uses denoised images when available. Under **Advanced** you can chang
 
 **Review first.** Enter **Advanced → Reference picks** or use **Import picks…** in an existing sample. Choose **Stored positions** for already recentered particles. Apply alignment shifts only if still needed. In **Preview picks**, click the enlarged crop to recenter, press **A** to include or **S** to skip. Only loaded training fields contribute. Undo reverses the import as one edit.
 
-**Pretrain on many images.** For a single species, choose a curated particle output and enable **Pretrain YOLO from reference picks**. Set aside the interactive sample for later corrections and testing. **Check pretraining set** reports matches and exclusions. **Pretrain & open** trains on the other matching micrographs and saves a model. The interactive limit applies only to the reserved sample. Check the initial predictions, then add or accept a centre to fine-tune.
+**Pretrain on many images.** For a single species, choose a curated particle output and enable **Pretrain YOLO from reference picks**. Set aside the interactive sample for later corrections and testing. **Check pretraining set** reports matches and exclusions. **Pretrain & open** checks the reserved images first, then trains on the other matching micrographs and saves a model. It reports unusable training images and their excluded picks. The interactive limit applies only to the reserved sample. Check the initial predictions, then add or accept a centre to fine-tune.
 
 ## Train and check the model
 
@@ -113,7 +113,9 @@ Choose **Models… → Export model**. On the other workstation use **Import mod
 4. Confirm the CryoSPARC workspace for a monitored External job or save privately and publish later. Monitor under **Production runs**. **Pause** preserves progress. **Resume** uses the original model and creates a new External job for a monitored run.
 5. Choose **Inspect picks** or **Inspect segments** to review predictions from the `particles` output. To extract all predictions, connect `particles` directly to **Extract From Micrographs**.
 
-When reading micrographs from CryoSPARC or RELION, production skips constant images (including fully masked denoised images) and images containing NaN or infinity. The run card and CryoSPARC job log show the count and zero-based source indices. Each skipped image keeps its UID, empty coordinates and a `skip_reason` in the JSONL file. Missing files, changed geometry or a wholly unusable dataset stop the run.
+Production skips constant images, images whose entire intensity range is within float32 rounding error, and images containing NaN or infinity. The run card and CryoSPARC job log show counts and zero-based source indices. Each skipped image keeps its UID, empty coordinates and a `skip_reason` in the JSONL file. Missing, truncated or complex files, ambiguous denoised mappings and inconsistent geometry stop the run.
+
+For RELION, keep the source files in place and unchanged until export finishes. Resume and export check file identity, size and timestamps to prevent mixing picks from different versions of a micrograph. Start a fresh production run if those checks fail or if the RELION checkpoint predates v0.4.10.
 
 ### Reuse training picks in CryoSPARC
 

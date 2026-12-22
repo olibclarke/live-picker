@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Check loading and full STAR runs through the same coordinator used by both launchers."""
+import json
 import os
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+
+import mrcfile
 
 from sample_hub import Hub
 import test_relion_bridge
@@ -67,6 +70,80 @@ class RelionHubTests(unittest.TestCase):
             load.assert_not_called()
         self.assertFalse((self.hub.root/'trial').exists())
 
+    def detector_request(self):
+        hub = self.hub
+        preview = dict(version=1, input='raw', model_id='a'*64, diameter=62)
+        session = SimpleNamespace(preview_yolo=preview, preview_unet=None, preview_template=None, start_model=None)
+        hub.teaching = SimpleNamespace(owner=hub.sample, current=session)
+        def snapshot(_, directory, **kwargs):
+            (directory/'model.npz').write_bytes(b'fixture')
+            return dict(preview, identity=hub.sample.identity[1], psize_A=hub.sample.psize,
+                        diameter_px=preview['diameter']/hub.sample.psize, fields=1, positives=1, negatives=0, strokes=0)
+        self.enterContext(patch('yolo_production.snapshot', side_effect=snapshot))
+        self.enterContext(patch('yolo_production.load', return_value=lambda plane,t:[dict(x=54.,y=51.,score=.8)]))
+        return dict(sample='trial', job=self.data.job, encoder='yolo', name='run', threshold=.1, **preview)
+
+    def paused_run(self):
+        hub = self.hub
+        with mrcfile.open(self.data.project/self.data.files[1], 'r+') as image:
+            image.data[:] = 0
+        hub.handle(dict(self.settings, action='prepare', offset=2))
+        self.wait()
+        hub.batch_size = 2
+        update = hub.update
+        def pause(folder, **changes):
+            update(folder, **changes)
+            if changes.get('done') == 2:
+                hub.paused.set()
+        with patch.object(hub, 'update', pause):
+            hub.handle(dict(self.detector_request(), action='launch'))
+            run = self.wait()['runs'][0]
+        self.assertEqual((run['status'], run['done'], run['skipped']), ('paused', 2, 1))
+        return hub.sample.real/'runs/run'
+
+    def test_resume_accepts_unchanged_inputs_and_rejects_unverifiable_legacy_run(self):
+        folder = self.paused_run()
+        path = folder/'manifest.json'
+        original = path.read_bytes()
+        legacy = json.loads(original)
+        for item in legacy['images']:
+            item.pop('image_revision')
+        path.write_text(json.dumps(legacy))
+        resume = dict(action='resume', sample='trial', name='run')
+        self.hub.handle(resume)
+        self.hub.jobs.submit(lambda: None).result(timeout=20)
+        self.assertRegex(self.hub.error, 'older RELION run.*Start a new run')
+        path.write_bytes(original)
+        self.hub.handle(resume)
+        run = self.wait()['runs'][0]
+        self.assertEqual((run['done'], run['skipped'], run['picks']), (5, 1, 4))
+        self.assertTrue((folder/'relion/coordinates.star').is_file())
+
+    def test_resume_rejects_repaired_image_in_committed_prefix(self):
+        folder = self.paused_run()
+        original = (folder/'picks.jsonl').read_bytes()
+        with mrcfile.open(self.data.project/self.data.files[1], 'r+') as image:
+            image.data[:] = self.data.arrays[1]
+        self.hub.handle(dict(action='resume', sample='trial', name='run'))
+        self.hub.jobs.submit(lambda: None).result(timeout=20)
+        self.assertRegex(self.hub.error, 'mic 1.mrc changed.*start a new run')
+        self.assertEqual((folder/'picks.jsonl').read_bytes(), original)
+        self.assertFalse((folder/'relion').exists())
+
+    def test_previously_read_image_rechecked_before_star_export(self):
+        folder = self.paused_run()
+        update = self.hub.update
+        def change(folder, **changes):
+            update(folder, **changes)
+            if changes.get('status') == 'verifying':
+                with mrcfile.open(self.data.project/self.data.files[0], 'r+') as image:
+                    image.data[:] = 0
+        with patch.object(self.hub, 'update', change):
+            self.hub.handle(dict(action='resume', sample='trial', name='run'))
+            self.hub.jobs.submit(lambda: None).result(timeout=20)
+        self.assertRegex(self.hub.error, 'mic 0.mrc changed')
+        self.assertFalse((folder/'relion').exists())
+
     @patch('cs_bridge.client',side_effect=AssertionError('RELION must not contact CryoSPARC'))
     def test_gallery_to_full_star(self,client):
         hub=self.hub
@@ -79,19 +156,10 @@ class RelionHubTests(unittest.TestCase):
         self.assertEqual((view['fields'],view['count'],view['bridge']),(2,5,'relion'))
         self.assertEqual([r['uid'] for r in hub.sample.rows],[r['uid'] for r in changed['rows'][:2]])
         self.assertRaises(ValueError,hub.handle,dict(action='publish',sample='trial',workspace='W1',confirm=True))
-        preview=dict(version=1,input='raw',model_id='a'*64,diameter=62)
-        hub.teaching=SimpleNamespace(owner=hub.sample,current=SimpleNamespace(preview_yolo=preview,preview_unet=None,preview_template=None,start_model=None))
-        def snapshot(_,directory,**kwargs):
-            (directory/'model.npz').write_bytes(b'fixture')
-            return dict(preview,identity=hub.sample.identity[1],psize_A=hub.sample.psize,
-                        diameter_px=preview['diameter']/hub.sample.psize,fields=1,positives=1,negatives=0,strokes=0)
-
-        launch=dict(sample='trial',job=self.data.job,encoder='yolo',name='run',threshold=.1,**preview)
+        launch=self.detector_request()
         self.assertEqual(hub.handle(dict(launch,action='probe_run'))['count'],5)
-        with (patch('yolo_production.snapshot',side_effect=snapshot),
-              patch('yolo_production.load',return_value=lambda plane,t:[dict(x=54.,y=51.,score=.8)])):
-            hub.handle(dict(launch,action='launch'))
-            run=self.wait()['runs'][0]
+        hub.handle(dict(launch,action='launch'))
+        run=self.wait()['runs'][0]
         self.assertEqual((run['status'],run['done'],run['picks']),('completed',5,5))
         self.assertIsNone(run['cs_job'])
         output=hub.sample.real/'runs/run/relion'/run['relion_output']['coordinates']

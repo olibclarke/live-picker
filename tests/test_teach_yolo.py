@@ -11,6 +11,7 @@ import torch
 from torch import nn
 
 import teach_yolo as y
+from cs_bridge import UnusableImage
 
 
 class TeachYOLO(unittest.TestCase):
@@ -139,6 +140,29 @@ class TeachYOLO(unittest.TestCase):
         for bad in (image[:1],image[None],image.astype(np.int32),image*0,image*np.nan):
             with self.assertRaises(ValueError):
                 y._resized(bad,bad.shape)
+
+    def test_roundoff_rejected_before_resize_without_dropping_weak_signal(self):
+        shape = (512,640)
+        grid, _ = y.geometry(shape,90.36)
+        # A one-step deviation at a corner can turn an otherwise flat
+        # interior into high-contrast texture after resizing and filtering.
+        for value in (.1, -10000., 1.e-26):
+            a = np.full(shape, value, np.float32)
+            a[0,0] = np.nextafter(a[0,0], np.float32(0))
+            with self.subTest(value=value), patch.object(y.F, 'interpolate') as resize:
+                with self.assertRaises(UnusableImage) as caught:
+                    y._resized(a, grid)
+                self.assertEqual(caught.exception.reason, 'near_constant')
+                resize.assert_not_called()
+        rng = np.random.default_rng(6)
+        noise = rng.normal(size=shape).astype(np.float32)
+        masked = np.full(shape, .1, np.float32)
+        masked[:32,:32] += noise[:32,:32]*1.e-6
+        for a in (noise*1.e-26, .1+noise*1.e-6, masked):
+            self.assertIs(y._resized(a, shape), a)
+            expected = torch.nn.functional.interpolate(torch.from_numpy(a)[None,None], grid,
+                mode='bilinear', align_corners=False, antialias=True)[0,0].numpy()
+            np.testing.assert_array_equal(y._resized(a, grid), expected)
 
     def test_junk_requires_full_source_support_and_protects_manual_marks(self):
         # Fractional source cell boundaries, an unmasked crack and a small

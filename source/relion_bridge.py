@@ -41,6 +41,21 @@ def project_dir(root, project):
     return path
 
 
+def _image_revision(info):
+    # Reuse the stat needed for hard-link detection. Inode distinguishes a
+    # replaced file even when the copier preserves its size and timestamps.
+    return dict(size=info.st_size, inode=info.st_ino,
+                mtime_ns=info.st_mtime_ns, ctime_ns=info.st_ctime_ns)
+
+
+def check_revision(image, revision):
+    if not image.get("image_revision"):
+        raise ValueError("This older RELION run has no image revisions to verify. Start a new run.")
+    if image["image_revision"] != revision:
+        name = Path(image["file"]).name
+        raise ValueError(f"RELION image {name} changed. Preview the images again and start a new run.")
+
+
 @contextmanager
 def _file(root, project, path, *, image=None):
     # Resolve aliases inside the project, then pin the target relative to
@@ -58,9 +73,14 @@ def _file(root, project, path, *, image=None):
         for part in resolved.parts[:-1]:
             directory = acquire(part, os.O_DIRECTORY, directory)
         fd = acquire(resolved.name, os.O_NONBLOCK | os.O_NOCTTY, directory)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
             raise ValueError("Expected a regular RELION file.")
+        if image is not None:
+            check_revision(image, _image_revision(info))
         yield fd
+        if image is not None:
+            check_revision(image, _image_revision(os.fstat(fd)))
 
 
 def _metadata(root, directory, job, digest=None):
@@ -233,17 +253,18 @@ def _plane(directory, path, index, image_dirs):
     if not stat.S_ISREG(info.st_mode):
         raise ValueError("Expected a regular RELION micrograph.")
     key = _plane_uid(target.relative_to(directory),index)
-    return key, canonical, (info.st_dev,info.st_ino,index)
+    return key, canonical, (info.st_dev,info.st_ino,index), _image_revision(info)
 
 
 def verify_images(directory, items):
-    """The STAR can stay byte-identical when an image alias is reassigned."""
+    """The STAR can stay byte-identical after replacing an image or alias."""
     image_dirs, planes = {}, set()
     for row in items:
         path,index = _image_path(row['file'],directory)
-        key,_,plane = _plane(directory,path,index,image_dirs)
+        key,_,plane,revision = _plane(directory,path,index,image_dirs)
         if index!=row['idx'] or key!=row['uid'] or plane in planes:
             raise ValueError(f"RELION image alias changed for {path.name}. Check the original job.")
+        check_revision(row, revision)
         planes.add(plane)
 
 
@@ -267,12 +288,13 @@ def _source(root, directory, job):
         # the same STAR as the numbered path. Resolve each directory once
         # per table, preserving the original name for coordinate export.
         parent = path.parent.relative_to(directory) if path.is_absolute() else path.parent
-        key, canonical, plane = _plane(directory,path,index,image_dirs)
+        key, canonical, plane, revision = _plane(directory,path,index,image_dirs)
         if key in seen or plane in planes:
             raise ValueError(f"Duplicate micrograph {filename} in the RELION job.")
         seen.add(key)
         planes.add(plane)
         item = dict(uid=key, file=filename, name=path.stem, idx=index, source_index=len(items),
+                    image_revision=revision,
                     native_psize_A=pixel, raw=None, denoised=None, mask=None, refs=[])
         if canonical != parent:
             item['canonical_dir'] = canonical.as_posix()
@@ -288,7 +310,6 @@ def _source(root, directory, job):
 
 def _image(root, directory, item, factor=None):
     """Read the header alone for planning, then validate each image on demand."""
-    import mrcfile
     path, index = _image_path(item['file'], directory)
     if 'canonical_dir' in item:
         # Don't silently follow an alias reassigned after the preview.
@@ -299,7 +320,7 @@ def _image(root, directory, item, factor=None):
         path = parent / path.name
     with _file(root, directory, path, image=item) as fd:
         fd_dir = '/proc/self/fd' if Path('/proc/self/fd').is_dir() else '/dev/fd'
-        with mrcfile.mmap(f'{fd_dir}/{fd}', mode='r') as mrc:
+        with cs.open_mrc(f'{fd_dir}/{fd}', path.name) as mrc:
             if tuple(int(getattr(mrc.header, k)) for k in ('mapc', 'mapr', 'maps')) != (1, 2, 3):
                 raise ValueError(f"Unsupported MRC axis order for {path.name}.")
             plane = mrc.data
@@ -307,8 +328,6 @@ def _image(root, directory, item, factor=None):
                 plane = plane[index]
             elif plane.ndim != 2 or index:
                 raise ValueError(f"Expected a single aligned micrograph or indexed stack for {path.name}.")
-            if plane.dtype.kind not in 'fiu':
-                raise ValueError(f"Unsupported MRC data type for {path.name}.")
             pixel = item['native_psize_A']
             for size in (float(mrc.voxel_size.x), float(mrc.voxel_size.y)):
                 if item.get('pixel_from_mrc'):
@@ -357,6 +376,12 @@ def _select(items, offset, limit, selection, replace, exclude, star_hash):
         rng.shuffle(older)
         for slot, i in zip(replace, fresh+older):
             indices[slot] = i
+    # Check the actual retained slots, including requests for replacement
+    # where the source ran out of alternative images.
+    for row, i in zip(selection, indices, strict=True):
+        if row['source_index'] == i and row.get('image_revision') != items[i]['image_revision']:
+            name = Path(items[i]['file']).name
+            raise ValueError(f"RELION image {name} changed since preview. Preview the images again.")
     return [items[i] for i in indices]
 
 
@@ -447,7 +472,7 @@ def export_subset(*, root, project, job, diameter, limit, training, offset=0,
         review_available=not filament and 56 <= span/factor <= 160)
     read = _reader(root, directory, manifest)
     if gallery:
-        rows = [dict(filename=Path(item['file']).name, star_sha256=star_hash,
+        rows = [dict(filename=Path(item['file']).name, star_sha256=star_hash, image_revision=item['image_revision'],
                      **{k:item[k] for k in ('uid','source_index','df1_A','df2_A') if k in item})
                 for item in items]
         return review, rows, read

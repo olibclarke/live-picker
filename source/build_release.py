@@ -33,7 +33,7 @@ batch_runner async_batch fast_crops picker_speed cs_bridge cryosparc_masks porta
 teach_browser yolo_session filament_yolo filament_join filament_geometry filament_metadata filament_metrics
 connected_picker species_joint teach_joint teach_species joint_production
 teach_discrimination teach_junk_score teach_ranking rank_calibration
-filament_model filament_production filament_reuse model_library model_transfer model_http release
+filament_model filament_production filament_native filament_reuse model_library model_transfer model_http release
 server_auth server_ui server_mode gpu_scheduler production_devices lab_http lab_login
 """.split()
 # Explicit inputs only. Never walk the checkout, sample directory or user configuration.

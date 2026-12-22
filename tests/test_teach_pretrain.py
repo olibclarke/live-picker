@@ -115,6 +115,22 @@ class PretrainTests(unittest.TestCase):
             self.assertEqual(y.state_id(net), y.state_id(again))
             self.assertEqual(info, other)
 
+    @patch.object(trainer, 'MAX_FIELDS', 1)
+    @patch.object(y, 'STEPS', 6)
+    def test_late_skips_keep_step_budget_and_validate_both_counts(self):
+        skipped = [0,0]
+        def fields():
+            yield self.field
+            yield self.field
+            skipped[:] = [1,2]
+        _, info = trainer.fit(fields(),72,'cpu',lambda *args: None,total_fields=3,total_positives=4,
+                              skipped_counts=lambda: skipped)
+        self.assertEqual((info['fields'],info['positives'],info['steps']),(2,2,6))
+        for count in ((1,1),(0,0),(1,2)):
+            with self.assertRaises(ValueError):
+                trainer.fit([self.field],72,'cpu',lambda *args: None,total_fields=3,total_positives=4,
+                            skipped_counts=lambda: count)
+
     @patch.object(trainer, 'STEPS_PER_SLOT', 2)
     def test_cancel_during_single_chunk(self):
         def stop(done, count, steps):

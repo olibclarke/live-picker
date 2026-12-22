@@ -26,7 +26,7 @@ from model import Picker
 from real_picker import binned_input, peaks
 
 
-_ALL_UNUSABLE = "No usable micrographs. All images are constant or contain NaN or infinity."
+_ALL_UNUSABLE = "No usable micrographs. All images are constant, nearly constant or contain NaN or infinity."
 
 
 class _Skipped(NamedTuple):
@@ -54,7 +54,7 @@ def _geometry(items, factor):
     for item in items:
         native_pixel = item.get("native_psize_A", pixel/factor)
         if (item["native_shape"] != native or tuple(item["shape"]) != shape
-                or item["psize_A"] != pixel
+                or not math.isclose(item["psize_A"], pixel, rel_tol=1e-6)
                 or not math.isclose(native_pixel*factor, pixel, rel_tol=1e-6)):
             raise ValueError("Batch requires a shared shape and pixel size")
     return shape, pixel

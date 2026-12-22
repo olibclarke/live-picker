@@ -111,6 +111,36 @@ class PretrainSourceTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 next(fields)
 
+    def test_skip_only_confirmed_bad_pixels_and_all_matching_centres(self):
+        def read(_,info,*args):
+            if info['idx']==0:
+                raise cs.UnusableImage('constant')
+            return np.ones((21,27),dtype=np.float32)
+        with patch.object(cs,'load_plane',side_effect=read):
+            summary, fields = prepare(dict(self.params,exclude_uids=[]))
+            self.assertEqual(len(list(fields)),1)
+            self.assertEqual((summary['skipped_fields'],summary['skipped_positives']),(1,2))
+            self.assertEqual(summary['skipped_indices'],[1])
+            _, fields = prepare(self.params)
+            with self.assertRaisesRegex(ValueError,'All pretraining micrographs'):
+                list(fields)
+        for failure in (OSError('missing'),ValueError('geometry')):
+            with patch.object(cs,'load_plane',side_effect=failure):
+                summary, fields = prepare(self.params)
+                with self.assertRaises(type(failure)):
+                    list(fields)
+                self.assertEqual(summary['skipped_fields'],0)
+
+    def test_mixed_raw_denoised_aliases_rejected_before_training(self):
+        for key in ('path','idx','psize_A','shape'):
+            self.raw[cs.DENOISED+'/'+key] = self.raw[cs.RAW+'/'+key].copy()
+        self.jobs['J3'] = job('J3',self.raw)
+        opts = dict(self.params,auto_denoised=True)
+        self.assertEqual(prepare(opts)[0]['input_kind'],'raw')
+        self.raw[cs.DENOISED+'/path'][0] = b'J3/den.mrcs'
+        with self.assertRaises(ValueError):
+            prepare(opts)
+
     @MRC
     def test_denoising_and_junk_match_review_pixels(self):
         import mrcfile
